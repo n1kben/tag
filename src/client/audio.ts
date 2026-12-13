@@ -243,6 +243,10 @@ export const sfx = {
   jump(speed = 1) { tone(320 * speed, 620 * speed, .12, 'sine', .12); },
   land(v = 1, pan = 0) { noise(0.09, 0.18 * v, 400, 120, 1, 0, 'lowpass', pan); },
   swish(v = 1, pan = 0) { noise(0.16, 0.35 * v, 900, 4200, 2.5, 0, 'bandpass', pan); },
+  warp(v = 1, pan = 0) {
+    tone(790, 195, .09, 'sine', .22 * v, 0, pan);
+    tone(390, 1180, .14, 'triangle', .17 * v, .065, pan);
+  },
   hit(v = 1, pan = 0) {
     tone(180, 60, 0.18, 'sine', 0.5 * v, 0, pan);
     noise(0.1, 0.4 * v, 2500, 600, 1, 0, 'bandpass', pan);

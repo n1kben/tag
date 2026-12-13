@@ -7,7 +7,7 @@ import { SLOT_BUTTONS, type Loadout } from '../src/shared/items';
 import { roofsForPlayers } from '../src/shared/map';
 import type { GameEvent, Snapshot } from '../src/shared/protocol';
 import { BTN_ACTION, newBody } from '../src/shared/sim';
-import { decodeSnapshot, encodeSnapshot } from '../src/shared/wire';
+import { decodeInputs, decodeSnapshot, encodeInputs, encodeSnapshot } from '../src/shared/wire';
 
 const still = { mx: 0, mz: 0, b: 0 };
 function duel(half: 1 | 2 = 1) {
@@ -73,6 +73,30 @@ for (const [at, hit] of [[1.52, true], [2.95, false]] as const) {
   for (let i = 0; i < UNLAG_MAX_TICKS + 3; i++) tick();
   tick(BTN_ACTION, 0, 1);
   assert.ok(runner.alive, 'a view older than the rewind window cannot reach back to a tag');
+}
+
+for (const udp of [false, true]) {
+  const { m, runner, chaser, tick, snaps } = duel();
+  tick(); tick();
+  const cn = new ClientNet(m.map);
+  cn.myId = chaser.id;
+  cn.onSnapshot(snaps[0], 0);
+  cn.renderTick = cn.seq = m.tick;
+  // During a stall the server sees contact, the chaser sees empty air.
+  cn.pred!.x = -1;
+  const swing = (b: number) => {
+    const { msg } = cn.predict({ ...still, b })!;
+    const i = udp ? decodeInputs(encodeInputs([msg]))[0] : JSON.parse(JSON.stringify(msg));
+    assert.equal(i.b, b, 'a miss cannot change button edges');
+    m.pushInput(chaser.id, i.seq, i, i.v);
+    m.pushInput(runner.id, i.seq, still);
+    m.step();
+  };
+  swing(BTN_ACTION);
+  assert.ok(runner.alive && chaser.body.lunge > 0, 'a swing through empty air cannot become a tag');
+  cn.pred!.x = chaser.body.x;
+  swing(0);
+  assert.ok(!runner.alive, 'visible contact on the next lunge tick can still tag');
 }
 
 {

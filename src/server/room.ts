@@ -1,7 +1,9 @@
 import { WebSocket } from 'ws';
+import { randomUUID } from 'node:crypto';
 import type { ClientMessage, LobbyPlayer, ServerMessage, Standing } from '../shared/protocol';
 import { CHARACTERS, MAX_BOTS, MAX_PLAYERS } from '../shared/constants';
 import { DEFAULT_LOADOUT, isLoadout, type Loadout } from '../shared/items';
+import { DEFAULT_RULES, isRules } from '../shared/rules';
 import { BOT_KITS } from './bots';
 import { Match } from './match';
 import { roofsForPlayers } from '../shared/map';
@@ -24,14 +26,14 @@ function generateRoomId(): string {
 const rooms = new Map<string, Room>();
 const roomOf = new Map<WebSocket, Room>();
 
-export function createRoom(ws: WebSocket, practice: boolean, bots = 0, kit?: Loadout): Room {
+export function createRoom(ws: WebSocket, practice: boolean, bots = 0, kit?: Loadout, solo = false): Room {
   let id: string;
-  do { id = generateRoomId(); } while (rooms.has(id));
-  const room = new Room(id, practice);
+  // Extra local seats still need to join, but solo games have no public code.
+  do { id = solo ? randomUUID().toUpperCase() : generateRoomId(); } while (rooms.has(id));
+  const room = new Room(id, practice, solo);
   rooms.set(id, room);
-  room.join(ws, kit);
+  room.join(ws, kit, practice ? 0 : bots);
   if (practice) room.startPractice();
-  else room.addBots(bots);
   return room;
 }
 
@@ -57,10 +59,15 @@ export class Room {
   private nextId = 1;
   private cleanup: ReturnType<typeof setTimeout> | null = null;
   private matchId = 0;
+  private rules = DEFAULT_RULES;
 
-  constructor(readonly id: string, readonly practice: boolean) {}
+  constructor(readonly id: string, readonly practice: boolean, readonly solo = false) {}
 
-  join(ws: WebSocket, kit?: Loadout): boolean {
+  private get hostId(): number {
+    return this.roster.find(p => !p.bot)?.id ?? -1;
+  }
+
+  join(ws: WebSocket, kit?: Loadout, startingBots = 0): boolean {
     if (this.roster.length >= MAX_PLAYERS) {
       // Make room by dropping a bot if one is there
       const bot = this.roster.findLast(p => p.bot);
@@ -70,13 +77,14 @@ export class Room {
     const p = this.newPlayer(false);
     if (isLoadout(kit)) p.kit = kit;
     this.roster.push(p);
+    for (let i = 0; i < Math.min(startingBots, MAX_BOTS) && this.roster.length < MAX_PLAYERS; i++) this.roster.push(this.newPlayer(true));
     this.sockets.set(p.id, ws);
     roomOf.set(ws, this);
     if (this.cleanup) { clearTimeout(this.cleanup); this.cleanup = null; }
-    this.sendTo(p.id, { type: 'welcome', roomId: this.id, playerId: p.id, practice: this.practice });
+    this.sendTo(p.id, { type: 'welcome', roomId: this.id, playerId: p.id, practice: this.practice, solo: this.solo });
     if (this.match) {
       this.match.addPlayer(p);
-      this.sendTo(p.id, { type: 'match_start', roster: this.roster, matchId: this.matchId, roofs: this.match.map.roofIds });
+      this.sendTo(p.id, this.matchStart(this.match));
     }
     this.broadcastLobby();
     return true;
@@ -108,7 +116,7 @@ export class Room {
       case 'input':
         if (!Number.isFinite(msg.seq)) return;
         this.match?.pushInput(id, msg.seq, {
-          mx: clamp1(msg.mx), mz: clamp1(msg.mz), b: (Number(msg.b) || 0) & 31,
+          mx: clamp1(msg.mx), mz: clamp1(msg.mz), b: (Number(msg.b) || 0) & 31, miss: msg.miss === true,
         }, Number.isFinite(msg.v) ? Number(msg.v) : undefined);
         break;
       case 'profile':
@@ -124,26 +132,29 @@ export class Room {
         this.broadcastLobby();
         this.maybeStart();
         break;
+      case 'rules': {
+        if (this.match || id !== this.hostId || !isRules(msg.rules)) return;
+        const { first, chase, run, difficulty } = msg.rules;
+        if (first === this.rules.first && chase === this.rules.chase && run === this.rules.run && difficulty === this.rules.difficulty) return;
+        this.rules = { first, chase, run, difficulty };
+        for (const p of this.roster) if (!p.bot) p.ready = false;
+        this.broadcastLobby();
+        break;
+      }
       case 'add_bot':
-        if (this.match || this.roster.length >= MAX_PLAYERS || this.roster.filter(p => p.bot).length >= MAX_BOTS) return;
+        if (this.match || id !== this.hostId || this.roster.length >= MAX_PLAYERS || this.roster.filter(p => p.bot).length >= MAX_BOTS) return;
         this.roster.push(this.newPlayer(true));
         this.broadcastLobby();
         this.maybeStart();
         break;
       case 'remove_bot': {
-        if (this.match) return;
+        if (this.match || id !== this.hostId) return;
         const bot = this.roster.findLast(p => p.bot);
         if (bot) this.roster = this.roster.filter(p => p !== bot);
         this.broadcastLobby();
         break;
       }
     }
-  }
-
-  /** PLAY VS BOTS: a lobby that starts with bots in it. */
-  addBots(n: number): void {
-    for (let i = 0; i < Math.min(n, MAX_BOTS) && this.roster.length < MAX_PLAYERS; i++) this.roster.push(this.newPlayer(true));
-    if (n > 0) this.broadcastLobby();
   }
 
   startPractice(): void {
@@ -179,14 +190,18 @@ export class Room {
         this.lastStandings = standings;
         this.broadcastLobby();
       },
-    }, this.roster, roofsForPlayers(this.roster.length), ++this.matchId);
-    this.broadcastAll({ type: 'match_start', roster: this.roster, matchId: this.matchId, roofs: this.match.map.roofIds });
+    }, this.roster, roofsForPlayers(this.roster.length), ++this.matchId, this.rules);
+    this.broadcastAll(this.matchStart(this.match));
     this.match.start();
     this.broadcastLobby();
   }
 
+  private matchStart(match: Match): ServerMessage {
+    return { type: 'match_start', roster: this.roster, matchId: this.matchId, roofs: match.map.roofIds, rules: match.rules };
+  }
+
   private broadcastLobby(): void {
-    this.broadcastAll({ type: 'lobby', players: this.roster, inMatch: !!this.match, lastStandings: this.lastStandings });
+    this.broadcastAll({ type: 'lobby', players: this.roster, inMatch: !!this.match, lastStandings: this.lastStandings, hostId: this.hostId, rules: this.rules });
   }
 
   private broadcastAll(msg: ServerMessage): void {

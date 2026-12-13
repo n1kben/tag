@@ -5,8 +5,8 @@
 import { copyBody, stepBody, type Body, type Dyn, type Input, type Status } from '../shared/sim';
 import type { GameMap } from '../shared/map';
 import type { GameEvent, NetPlayer, Snapshot } from '../shared/protocol';
-import { TICK_DT, TICK_RATE, SNAPSHOT_EVERY } from '../shared/constants';
-import { quantizeInput } from '../shared/wire';
+import { TICK_DT, TICK_RATE, SNAPSHOT_EVERY, PLAYER_RADIUS, RUN_SPEED, STAB_RANGE } from '../shared/constants';
+import { quantizeInput, type WireInput } from '../shared/wire';
 
 export interface Buffered { tick: number; players: Map<number, NetPlayer>; snap: Snapshot; at: number }
 export type ViewPlayer = NetPlayer & { visible: boolean };
@@ -203,7 +203,7 @@ export class ClientNet {
    * One fixed 60Hz client tick: number the input, predict it locally.
    * Returns the message to send and the sim events (null before the first snapshot).
    */
-  predict(raw: Input): { msg: { type: 'input'; seq: number; mx: number; mz: number; b: number; v: number }; ev: ReturnType<typeof stepBody> } | null {
+  predict(raw: Input): { msg: { type: 'input' } & WireInput; ev: ReturnType<typeof stepBody> } | null {
     const ahead = this.pending.length + 1;
     const st = this.myStatus(ahead);
     const latest = this.latest, pred = this.pred;
@@ -211,16 +211,33 @@ export class ClientNet {
     const input = quantizeInput(raw); // exactly what the server will run
     this.seq++;
     const v = Math.round(this.renderTick * 10) / 10;
-    this.pending.push({ seq: this.seq, input, v });
     this.prev = { x: pred.x, y: pred.y, z: pred.z };
-    if (this.pending.length > 120) this.pending.shift();
     const frozenScene = latest.phase === 'end' || !latest.me?.alive;
-    const ev = frozenScene
+    const ev: ReturnType<typeof stepBody> = frozenScene
       ? { jumped: false, landed: 0, lunged: false, pressed: input.b & ~pred.prevB, released: 0, used: [], bouncedOff: null, stomped: null }
       : stepBody(this.map, pred, input, st, TICK_DT, this.dynFrom(latest));
     if (frozenScene) pred.prevB = input.b;
-    // v: the tick we're showing everyone else at, so the server can judge our slashes by it
-    return { msg: { type: 'input', seq: this.seq, mx: input.mx, mz: input.mz, b: input.b, v }, ev };
+    if (ev.route === 'door') {
+      this.prev = { x: pred.x, y: pred.y, z: pred.z };
+      this.err = { x: 0, y: 0, z: 0 };
+    }
+    if (pred.lunge > 0 && !this.runnerInReach(pred)) input.miss = true;
+    this.pending.push({ seq: this.seq, input, v });
+    if (this.pending.length > 120) this.pending.shift();
+    return { msg: { type: 'input', seq: this.seq, ...input, v }, ev };
+  }
+
+  // During a stall, replay can move a chaser into contact on a swing that went
+  // through empty air. Veto only obvious misses, allowing one tick of movement
+  // by both players and the local rendering correction. The server decides hits.
+  private runnerInReach(pred: Body): boolean {
+    const range = PLAYER_RADIUS * 2 + STAB_RANGE + RUN_SPEED * 2 * TICK_DT;
+    for (const p of this.interpolate().values()) {
+      if (!p.visible || !p.alive || p.role !== 'runner') continue;
+      const dx = p.x - pred.x, dz = p.z - pred.z;
+      if (Math.hypot(dx, dz) <= range || Math.hypot(dx - this.err.x, dz - this.err.z) <= range) return true;
+    }
+    return false;
   }
 
   /**
@@ -275,7 +292,8 @@ export class ClientNet {
     const t = b.tick > a.tick ? Math.min(1, Math.max(0, (this.renderTick - a.tick) / (b.tick - a.tick))) : 1;
     for (const [id, pb] of b.players) {
       const pa = a.players.get(id);
-      if (pa && pa.alive !== pb.alive) {
+      // Door exits and respawns have no meaningful in-between position.
+      if (pa && (pa.alive !== pb.alive || Math.hypot(pb.x - pa.x, pb.z - pa.z) > 8)) {
         out.set(id, { ...(t < 1 ? pa : pb), visible: true });
         continue;
       }

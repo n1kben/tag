@@ -204,7 +204,7 @@ function frame(c: Client, dt: number, now: number, tot: Totals): void {
     if (!cn.latest?.me || !cn.pred) continue;
     const v = viewOf(c);
     const input: Input = v.me.alive
-      ? c.brain.think({ map: v.map, phase: v.phase, broken: v.broken, players: [v.me, ...v.others] } as never, v.me as never)
+      ? c.brain.think({ map: v.map, tick: cn.pred.tick + 1, phase: v.phase, broken: v.broken, players: [v.me, ...v.others] } as never, v.me as never)
       : { mx: 0, mz: 0, b: 0 };
     const step = cn.predict(input);
     if (!step) continue;

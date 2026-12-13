@@ -1,26 +1,33 @@
 // Gamepad in the menus: the stick / d-pad moves a focus ring between the buttons, A presses, B leaves
 // (or goes back), Start readies up, the bumpers flip your character. Also: holding Select shows the
 // scoreboard, and the `pad` class on <html> swaps the key hints for pad buttons (`nin` for
-// Nintendo-style labels, where A and B, X and Y trade places). In-match movement is input.ts. With
+// Nintendo-style labels). In-match movement is input.ts. With
 // several seats (split screen) only seat 1's pad drives the menus; padPresses() hands every pad's
 // presses to game.ts for the other seats' lobby buttons and for joining.
-import { connectedPads, menuSource, noteDevice, padsFor } from './input';
+import { CONFIRM_KEYS, connectedPads, menuSource, noteDevice, padsFor } from './input';
 import { gamepadUsed } from './touch';
 
 /** Pads that get Nintendo labels (A/B and X/Y swapped). */
 export const NINTENDO = /nintendo|pro controller|joy-con|switch|8bitdo/i;
 
-const A = 0, B = 1, Y = 3, LB = 4, RB = 5, SELECT = 8, START = 9, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
+// Standard gamepad indices follow positions. In menus follow the printed A and B instead.
+const standard = { confirm: 0, back: 1 };
+const nintendo = { confirm: 1, back: 0 };
+export function menuButtons(id: string) {
+  return NINTENDO.test(id) ? nintendo : standard;
+}
+
+export const START = 9;
+const X = 2, Y = 3, LB = 4, RB = 5, SELECT = 8, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
 const REPEAT_DELAY = 400, REPEAT_EVERY = 150; // ms, holding a direction
 
-let prev: boolean[] = [];
 let prevDir = '';
 let repeatAt = 0;
 let lastKey = ''; // data-a / data-m of the focused button, to find it again after a re-render
 let selectHeld = false;
 let capture: { cb: (button: number) => void; index: number | null } | null = null;
 let hintPad = ''; // id of the pad the menus last saw, for its button labels
-let pick: ((pad: Gamepad) => void) | null = null;
+let pick: ((pad: Gamepad, button: number) => void) | null = null;
 let prevAll = new Map<number, boolean[]>(); // per pad index, for picking among every pad
 let presses: { pad: Gamepad; button: number }[] = [];
 let claim: ((pad: Gamepad, button: number) => boolean) | null = null;
@@ -56,7 +63,7 @@ export function onPadPress(cb: ((pad: Gamepad, button: number) => boolean) | nul
 }
 
 /** The lobby's + PLAYER: the next fresh button press on any pad, even ones the menus ignore, picks it. null cancels. */
-export function pickPad(cb: ((pad: Gamepad) => void) | null): void {
+export function pickPad(cb: typeof pick): void {
   pick = cb;
 }
 
@@ -67,7 +74,13 @@ export function pollPad(): void {
   presses = all.flatMap(p => pressedOnAll.get(p.index)!.flatMap((on, i) => (on && !prevAll.get(p.index)?.[i] ? [{ pad: p, button: i }] : [])));
   prevAll = pressedOnAll;
   if (presses.length) noteDevice({ index: presses[0].pad.index, id: presses[0].pad.id });
-  if (pick && presses.length) { const cb = pick, fresh = presses[0].pad; pick = null; prev = fresh.buttons.map(b => b.pressed); presses = []; cb(fresh); return; }
+  if (pick && presses.length) {
+    const cb = pick, { pad, button } = presses[0];
+    pick = null;
+    presses = [];
+    cb(pad, button);
+    return;
+  }
   const claimed = new Set<number>();
   for (const q of presses) if (!claimed.has(q.pad.index) && claim?.(q.pad, q.button)) claimed.add(q.pad.index);
   presses = presses.filter(q => !claimed.has(q.pad.index));
@@ -85,27 +98,36 @@ export function pollPad(): void {
       gamepadUsed();
     }
   }
-  const was = prev;
-  const down = (i: number) => !!now[i] && !was[i];
-  prev = now;
+  // Changing the menu owner mustn't turn their held Start into a second
+  // press and immediately close the menu they just opened.
+  const drivesMenu = (pad: Gamepad) => pads.some(p => p.index === pad.index);
+  const down = (i: number) => presses.some(q => q.button === i && drivesMenu(q.pad));
   selectHeld = !!now[SELECT];
   if (capture) {
-    // Only fresh presses: the A that picked the row doesn't count until it's let go and pressed again
+    // Start can cancel from the menu owner's pad as well as the one being configured.
     const { cb, index } = capture;
-    const hit = presses.find(q => (index === null ? pads.some(p => p.index === q.pad.index) : q.pad.index === index));
-    if (hit) { capture = null; cb(hit.button); }
+    const button = down(START) ? START : presses.find(q => index === null ? drivesMenu(q.pad) : q.pad.index === index)?.button;
+    if (button !== undefined) { capture = null; cb(button); }
     return;
   }
 
   const screen = document.querySelector<HTMLElement>('.ui .screen.on');
-  if (!screen || !html.classList.contains('pad') || document.activeElement instanceof HTMLInputElement) return;
+  if (!screen || !html.classList.contains('pad')) return;
+  if (document.activeElement instanceof HTMLInputElement && !screen.querySelector('.letters')) return;
   const buttons = enabledButtons(screen);
   if (!buttons.length) return;
-  const dir = now[UP] || ay < -0.5 ? 'u' : now[DOWN] || ay > 0.5 ? 'd' : now[LEFT] || ax < -0.5 ? 'l' : now[RIGHT] || ax > 0.5 ? 'r' : '';
+  const dir = now[UP] ? 'u' : now[DOWN] ? 'd' : now[LEFT] ? 'l' : now[RIGHT] ? 'r' : stickDirection(ax, ay);
+  const click = (sel: string) => screen.querySelector<HTMLElement>(sel)?.click();
+  const buttonsForPad = menuButtons(hintPad);
+  if (down(SELECT)) return click('[data-a=settings]');
+  if (down(buttonsForPad.back)) return back(screen);
+  if (down(X)) return click('[data-a=rules]');
+  if (down(Y)) return click('[data-a=kit-0]');
+  if (down(START)) return click(screen.classList.contains('menu') ? '[data-a=back]' : '[data-a=ready], [data-a=save], [data-a=confirm]');
   const cur = document.activeElement instanceof HTMLElement && buttons.includes(document.activeElement) ? document.activeElement : null;
   if (!cur) {
-    // Nothing focused yet (the press that wakes the pad only shows the ring), or the screen re-rendered under us
-    focus(buttons.find(b => lastKey && key(b) === lastKey) ?? buttons.find(b => b.classList.contains('pink')) ?? buttons[0]);
+    // Take over the on-screen keyboard without entering a letter on the same press.
+    focus(screen.querySelector<HTMLElement>('.letters button') ?? buttons.find(b => lastKey && key(b) === lastKey) ?? initial(buttons));
     prevDir = dir;
     repeatAt = performance.now() + REPEAT_DELAY;
     return;
@@ -114,28 +136,37 @@ export function pollPad(): void {
   const t = performance.now();
   if (dir && (dir !== prevDir || t >= repeatAt)) {
     repeatAt = t + (dir !== prevDir ? REPEAT_DELAY : REPEAT_EVERY);
-    if (!slide(cur, dir)) {
-      const next = nearest(cur, buttons, dir);
-      if (next) focus(next);
-    }
+    move(cur, buttons, dir);
   }
   prevDir = dir;
 
-  const click = (sel: string) => screen.querySelector<HTMLElement>(sel)?.click();
-  if (down(Y)) click('[data-a=kit-0]');
-  if (down(A)) cur.click();
-  if (down(B)) click('[data-a=leave], [data-a=back]');
-  if (down(START)) click('[data-a=ready], [data-a=save], [data-a=confirm]');
-  if (down(START) && screen.classList.contains('menu')) click('[data-a=back]');
+  if (down(buttonsForPad.confirm)) cur.click();
   if (down(LB)) click('[data-a=prev]');
   if (down(RB)) click('[data-a=next]');
 }
 
-/** Left / right on a volume slider moves it a tenth instead of moving the focus. */
-function slide(b: HTMLElement | null | undefined, dir: string): boolean {
-  if (!b?.hasAttribute('data-slider') || (dir !== 'l' && dir !== 'r')) return false;
-  b.dispatchEvent(new CustomEvent('nudge', { detail: dir === 'l' ? -1 : 1 }));
-  return true;
+function stickDirection(x: number, y: number): string {
+  if (Math.max(Math.abs(x), Math.abs(y)) <= 0.5) return '';
+  if (Math.abs(x) > Math.abs(y)) return x < 0 ? 'l' : 'r';
+  return y < 0 ? 'u' : 'd';
+}
+
+function initial(buttons: HTMLElement[]): HTMLElement {
+  return buttons.find(b => b.classList.contains('pink')) ?? buttons[0];
+}
+
+function back(screen: HTMLElement): void {
+  screen.querySelector<HTMLElement>('[data-a=leave], [data-a=back]')?.click();
+}
+
+/** Stick, D-pad and keys follow the same focus path. Left/right edit sliders in place. */
+function move(from: HTMLElement, buttons: HTMLElement[], dir: string): void {
+  if (from.hasAttribute('data-slider') && (dir === 'l' || dir === 'r')) {
+    from.dispatchEvent(new CustomEvent('nudge', { detail: dir === 'l' ? -1 : 1 }));
+  } else {
+    const next = nearest(from, buttons, dir) ?? from;
+    if (next !== document.activeElement) focus(next);
+  }
 }
 
 function key(b: HTMLElement): string {
@@ -148,19 +179,30 @@ function focus(b: HTMLElement): void {
   lastKey = key(b);
 }
 
-/** The closest button within 45° of a direction, preferring ones in line with this one. */
+/** Keep left/right in the current row. Up/down can step into an offset card
+ * instead of skipping all the way to a perfectly aligned header or footer. */
 function nearest(from: HTMLElement, buttons: HTMLElement[], dir: string): HTMLElement | null {
-  const c = (e: HTMLElement) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
-  const o = c(from);
-  let best: HTMLElement | null = null, bestScore = Infinity;
+  const vertical = dir === 'u' || dir === 'd';
+  const o = from.getBoundingClientRect();
+  let best: HTMLElement | null = null, bestScore = Infinity, inRow = false;
   for (const b of buttons) {
     if (b === from) continue;
-    const p = c(b), dx = p.x - o.x, dy = p.y - o.y;
+    const p = b.getBoundingClientRect();
+    const dx = (p.left + p.right - o.left - o.right) / 2;
+    const dy = (p.top + p.bottom - o.top - o.bottom) / 2;
     const along = dir === 'u' ? -dy : dir === 'd' ? dy : dir === 'l' ? -dx : dx;
-    const across = dir === 'u' || dir === 'd' ? Math.abs(dx) : Math.abs(dy);
-    if (along < 4 || across > along) continue;
-    const score = along + across * 2;
-    if (score < bestScore) { bestScore = score; best = b; }
+    const across = vertical ? Math.abs(dx) : Math.abs(dy);
+    // Measure the sideways gap from the edges. Ready and Loadout are much
+    // wider than the icon buttons immediately above or below them.
+    const gap = Math.max(0, across - (vertical ? p.width + o.width : p.height + o.height) / 2);
+    if (along < 4 || gap > along) continue;
+    const sameRow = !vertical && gap === 0;
+    const score = along + (gap ? across + gap * 2 : across / 2);
+    if (sameRow !== inRow ? sameRow : score < bestScore) {
+      bestScore = score;
+      best = b;
+      inRow = sameRow;
+    }
   }
   return best;
 }
@@ -176,35 +218,29 @@ const dirs: Record<string, string> = {
 };
 window.addEventListener('keydown', e => {
   const screen = document.querySelector<HTMLElement>('.ui .screen.on');
-  if (!screen || e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey || capture) return;
+  if (!screen || e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (capture && e.code !== 'Escape') return;
   if (screen.classList.contains('lobby') && menuSource() !== 'keys') return;
-  if (e.code === 'KeyL') {
-    const kit = screen.querySelector<HTMLElement>('[data-a=kit-0], [data-a=save]');
-    if (kit && !e.repeat) { e.preventDefault(); kit.click(); }
-    return;
-  }
   if (e.code === 'Escape') {
-    if (screen.classList.contains('menu') || screen.classList.contains('lobby')) return;
-    if (screen.classList.contains('on')) screen.querySelector<HTMLElement>('[data-a=back]')?.click();
+    if (screen.classList.contains('lobby')) return;
+    if (!e.repeat) back(screen);
     e.stopImmediatePropagation();
     return;
   }
-  const dir = dirs[e.code], submit = ['Enter', 'NumpadEnter', 'Space'].includes(e.code);
+  const dir = dirs[e.code], submit = CONFIRM_KEYS.has(e.code);
   const tab = e.code === 'Tab';
   if (!dir && !submit && !tab) return;
   e.preventDefault();
   html.classList.add('key-nav');
   const buttons = enabledButtons(screen);
   if (!buttons.length) return;
-  const cur = buttons.find(b => b === document.activeElement);
-  const initial = buttons.find(b => b.classList.contains('pink')) ?? buttons[0];
+  const cur = buttons.find(b => b === document.activeElement) ?? initial(buttons);
   if (submit) {
-    if (!e.repeat) (cur ?? initial).click();
+    if (!e.repeat) cur.click();
   } else if (tab) {
     const all = [...screen.querySelectorAll<HTMLElement>('button:enabled, input')].filter(b => b.offsetParent !== null);
-    focus(all[(all.indexOf(cur ?? initial) + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
+    focus(all[(all.indexOf(cur) + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
   } else {
-    const from = cur ?? initial;
-    if (!slide(cur, dir)) focus(nearest(from, buttons, dir) ?? from);
+    move(cur, buttons, dir);
   }
 });

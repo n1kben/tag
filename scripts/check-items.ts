@@ -31,6 +31,23 @@ function setup(kit: Loadout = DEFAULT_LOADOUT) {
   return { m, events, chaser, runner, other, ally, tick, wait, quick };
 }
 
+// One tap as you cross sends Frost back through the door at the pursuer.
+// A later drop stays at the exit, giving them time to turn away.
+for (const delay of [0, 5]) {
+  const {m, runner, chaser, tick, events} = setup();
+  const d = m.map.routes.doors[0];
+  runner.body = newBody(m.map, d.x, d.z + .05);
+  chaser.body = newBody(m.map, d.x, d.z + 1.95);
+  runner.body.vz = chaser.body.vz = -6;
+  const run = {mx:0, mz:-1, b:0};
+  for (let t = 0; t < delay + 13; t++) tick({ ...run, b:t === delay ? first : 0 }, run);
+  assert.ok(runner.body.doorLock > 0 && !chaser.body.doorLock);
+  const frost = events.find(e => e.k === 'det' && e.kind === 'frost');
+  assert.ok(frost?.k === 'det');
+  assert.ok(Math.abs(frost.x - (delay ? d.to.x : d.x)) < .01);
+  assert.equal(chaser.frozen > 0, !delay);
+}
+
 // Exactly the same jump clears the gap if it isn't interrupted.
 for (const freeze of [false,true]) {
   const {m,chaser,runner,tick,events}=setup();

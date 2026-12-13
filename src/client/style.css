@@ -31,7 +31,7 @@ button:enabled:hover { transform: translateY(-2px); filter: brightness(1.05); }
 button:enabled:active { transform: translateY(3px) scale(0.98); }
 button:focus { outline: none; }
 button:focus-visible, .pad .screen button:focus, .key-nav button:focus { outline: 4px solid #21d8f1; outline-offset: 3px; z-index: 2; }
-.btn, .code-in {
+.btn, .code-in, .name-entry {
   display: inline-flex; gap: 0.4em; justify-content: center; align-items: center; background: var(--paper); color: var(--ink);
   font: 400 23px/1.1 var(--display); border-radius: 20px; border: 3px solid var(--ink); padding: 12px 26px 15px;
   min-width: 210px; box-shadow: inset 0 -5px 0 #dcc2ae, var(--shadow);
@@ -47,7 +47,9 @@ h3 { font: 400 22px/1.15 var(--display); }
 .col, .row { display: flex; gap: 16px; align-items: center; justify-content: center; }
 .col { flex-direction: column; }
 .row { flex-wrap: wrap; }
-.corner { position: absolute; right: max(2.4vw,16px); top: max(3.5vh,16px); }
+.corner { position: absolute; right: max(2.4vw,16px); top: max(3.5vh,16px); z-index: 2; }
+.corner kbd { position: absolute; top: 85%; left: 50%; transform: translateX(-50%); font-size: 13px; }
+.touch .corner kbd, .touch [data-a=rules] kbd, .touch .ready-count .kbh { display: none; }
 .title, .overlay, .sky, .lobby { background: #61b4ff url('/toybox.png') center / cover no-repeat; }
 .title { justify-content: flex-start; }
 .title-stack { display: flex; flex-direction: column; width: min(41vw, 82vh); align-items: center; margin-left: 2%; }
@@ -82,11 +84,27 @@ h3 { font: 400 22px/1.15 var(--display); }
   padding: clamp(15px,3vh,32px); position: relative; max-width: calc(100vw - 32px); max-height: calc(var(--app-h) - 46px); overflow: auto;
 }
 .panel.col { justify-content: flex-start; text-align: center; }
-.code-in { letter-spacing: .15em; text-transform: uppercase; width: 9em; padding: 10px 12px; background: white; text-align: center; box-shadow: 0 3px var(--ink); }
+.code-in, .name-entry { padding: 10px 12px; background: white; text-align: center; box-shadow: 0 3px var(--ink); }
+.code-in { letter-spacing: .15em; text-transform: uppercase; width: 9em; }
+.name-entry { font: 650 22px var(--round); width: min(320px,74vw); }
+.name-entry.replace { background: #d3f7fd; }
+.keypad .status:empty { display: none; }
+.keypad .status { max-width: 24em; }
+.keypad .row { gap: 10px; }
 .letters { display: grid; grid-template-columns: repeat(8,1fr); gap: 8px; margin: 8px 0; }
 .letters button { width: clamp(24px,8vw,48px); aspect-ratio: 1; background: #f0dfda; border-radius: 9px; font: 400 20px var(--display); }
+.letters button:is([data-a=case],[data-a=space]) { background: #daccef; }
 .letters button:hover { background: var(--yellow); }
+@media (max-width: 520px), (max-height: 570px) {
+  .keypad.panel { gap: 9px; padding: 12px; }
+  .keypad .letters { gap: 6px; margin: 4px 0; }
+  .keypad .letters button { width: clamp(21px,min(9vw,8vh),38px); font-size: 17px; }
+  .keypad .btn, .keypad .btn.small { min-width: 0; padding: 7px 10px 10px; font-size: 15px; }
+  .keypad .row { gap: 7px; }
+  .keypad input { font-size: 18px; padding-block: 4px; }
+}
 .menu { background: #39234466; }
+.volume-tip { color: #77547f; }
 .menu .btn { min-width: 284px; font-size: 19px; padding: 10px 19px 13px; }
 .binds { display: grid; grid-template-columns: auto auto; gap: 12px 18px; align-items: center; font-weight: 700; font-size: 18px; }
 .binds .btn { min-width: 220px; font-size: 20px; }
@@ -102,13 +120,28 @@ h3 { font: 400 22px/1.15 var(--display); }
 .pad .padh, .nin .nn, .binds.xbl .xb { display: inline; }
 
 /* Toy lineup and kit tray */
-.room { width: min(1190px,95vw); overflow: auto; }
+.room { width: min(1190px,calc(95vw - 138px)); overflow: auto; }
+.room[data-players="1"], .room[data-players="2"] { width: min(795px,calc(95vw - 138px)); }
 .room-head, .room-foot, .kit-head { display: grid; align-items: center; grid-template-columns: 1fr auto 1fr; gap: 14px; padding-bottom: 5px; }
 .room-head > :first-child, .room-foot > :first-child, .kit-head > :first-child { justify-self: start; }
 .room-head > :last-child, .room-foot > :last-child, .kit-head > :last-child { justify-self: end; }
 .room-code { display: flex; align-items: center; gap: 12px; background: #e6dcef; border-radius: 16px; padding: 6px 16px; }
 .room-code b { letter-spacing: 0.12em; font: 400 26px var(--display); }
 .room-code small { text-transform: uppercase; font: 400 15px var(--display); }
+.solo-label { font: 400 20px var(--display); color: #82538a; }
+.host-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+.room-head kbd { font-size: 13px; }
+.rule-panel { width: min(440px,93vw); gap: clamp(12px,2.7vh,22px); }
+.rule-panel p { color: #77547f; text-align: center; }
+.rule-rows { display: grid; width: 100%; gap: 14px; }
+.rule-rows button { font: 400 clamp(18px,4.6vw,22px) var(--display); display: grid; align-items: center; grid-template-columns: 1fr auto 3.8em auto; background: #e6dcef; border-radius: 17px; padding: 8px 10px 8px 16px; }
+.rule-rows button:focus { background: #ffeb9a; }
+.rule-rows span { text-align: left; }
+.rule-rows b { font-weight: 400; }
+.rule-rows i { background: white; border-radius: 50%; width: 1.15em; height: 1.15em; box-shadow: 0 3px var(--ink); font: 400 1.35em/1.05 var(--display); }
+.rule-panel .schedule { color: #315370; font: 400 21px var(--display); }
+.rule-panel .btn { min-width: 0; }
+.rule-panel .row { padding-bottom: 5px; }
 .room-mode { text-align: center; margin: 1.5vh 0 2.5vh; }
 .room-mode h2 { color: #492758; margin-bottom: 6px; }
 .lineup { display: flex; justify-content: center; align-items: center; gap: clamp(6px,1.3vw,20px); }
@@ -124,8 +157,12 @@ h3 { font: 400 22px/1.15 var(--display); }
 .toy { position: relative; }
 .toy img, .bot-toy img { display: block; width: 100%; height: clamp(86px,16vh,160px); object-fit: contain; filter: drop-shadow(0 5px 0 #65365d21); }
 .arrows { position: absolute; inset: 40% -7px auto; display: flex; justify-content: space-between; }
-.arrows button, .counter button, .gear { background: white; border-radius: 50%; width: 30px; height: 30px; font: 400 26px/1 var(--display); box-shadow: 0 3px var(--ink); }
+.arrows button, .counter button, .seat-button { background: white; border-radius: 50%; width: 30px; height: 30px; font: 400 26px/1 var(--display); box-shadow: 0 3px var(--ink); }
 .name-in, .nm { background: #fff; border-radius: 10px; text-align: center; width: 100%; padding: 5px 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 650; font-size: 16px; }
+.name-box { display: grid; grid-template-columns: minmax(0,1fr); }
+.name-box button, .name-box input { grid-area: 1/1; }
+.name-box button { background: white; border-radius: 10px; display: flex; align-items: center; justify-content: flex-end; color: #82538a; font-size: 13px; padding-right: 5px; }
+.name-box .name-in { width: calc(100% - 23px); padding-left: 8px; background: transparent; z-index: 3; }
 .mini-kit { margin: 9px auto; display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; gap: 3px; background: var(--ink); width: 100%; color: white; padding: 7px; border-radius: 12px; }
 .mini-kit i { width: clamp(28px,2.7vw,38px); height: clamp(28px,2.7vw,38px); background: var(--paper); border-radius: 8px; padding: 2px; }
 .kit-caption { display: flex; align-items: center; justify-content: center; gap: 2px; grid-column: span 3; height: 24px; font: 400 16px var(--display); }
@@ -133,11 +170,13 @@ h3 { font: 400 22px/1.15 var(--display); }
 button.mini-kit:hover { background: #663b7f; }
 .dev { display: flex; align-items: center; justify-content: center; gap: 6px; }
 .dev .src { font-size: 14px; }
-.dev .gear { font-size: 14px; width: 23px; height: 23px; box-shadow: 0 2px #a5b6d2; }
+.dev .seat-button { display: grid; place-items: center; font-size: 16px; width: 28px; height: 26px; box-shadow: 0 2px #a5b6d2; }
 .bots { width: clamp(120px,13vw,179px); background: linear-gradient(165deg,#ffd69d,#ffacb9); color: #822c48; transform: rotate(2deg); }
+.bots > b { font: 400 clamp(15px,1.3vw,20px) var(--display); white-space: nowrap; }
 .bot-toy { margin: -6px auto; }
 .counter { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; color: var(--ink); }
 .counter strong { font: 400 42px var(--display); }
+.counter strong:only-child { margin: auto; }
 .versus { font-size: clamp(30px,4.5vw,56px); color: var(--yellow); transform: rotate(-12deg); }
 .room-foot { margin: clamp(12px,3vh,28px) 0 5px; }
 .room-foot .pink { min-width: 250px; font-size: 26px; }
@@ -255,6 +294,15 @@ button.mini-kit:hover { background: #663b7f; }
   .title-buttons { width: min(76vw,370px); }
   .title-buttons .btn { font-size: clamp(19px,3vh,28px); }
 }
+@media (max-width: 1070px), (max-height: 610px) {
+  .room, .room[data-players] { width: min(calc(100vw - 120px),1000px); }
+  .btn.corner { font-size: 17px; top: 9px; right: 10px; }
+  .corner kbd { display: none; }
+}
+@media (max-width: 835px) {
+  .lobby { padding-top: 55px; }
+  .lobby .room[data-players] { width: 97vw; max-height: calc(var(--app-h) - 85px); }
+}
 @media (min-width: 810px) and (max-width: 1010px) {
   .card { min-width: 120px; padding-inline: 5px; }
   .mini-kit { padding: 5px; gap: 2px; }
@@ -288,6 +336,11 @@ button.mini-kit:hover { background: #663b7f; }
   .legend { font-size: 12px; }
 }
 @media (max-width: 590px) {
+  .room-head .ico, .room-head kbd { display: none; }
+  .room-head .btn.small { padding-inline: 8px; }
+  .room-head .room-code b, .solo-label { font-size: 17px; }
+  .room-head .host-label { font-size: 12px; }
+  .rule-panel .btn.pink { padding-inline: 12px; font-size: 19px; }
   .kit-body { display: block; margin-top: 10px; }
   .kit-slots { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 0 6px; }
   .kit-slots > h3, .kit-slots .sticker { display: none; }
@@ -317,6 +370,14 @@ button.mini-kit:hover { background: #663b7f; }
 
 /* Keep ready and the kit picker on screen on short landscape displays. */
 @media (min-width: 591px) and (max-height: 530px) {
+  .lobby { padding: 0 52px 0 0; }
+  .lobby .room[data-players] { width: calc(100vw - 84px); max-height: calc(var(--app-h) - 30px); }
+  .rule-panel h2 { font-size: 25px; }
+  .rule-panel { gap: 8px; }
+  .rule-panel p { font-size: 14px; }
+  .rule-rows { gap: 10px; }
+  .rule-rows button { padding-block: 4px; font-size: 18px; }
+  .rule-panel .btn { font-size: 17px; padding-block: 6px 9px; }
   .room { width: 98vw; padding: 8px 12px; }
   .room-head, .room-foot { padding-bottom: 3px; }
   .room-mode { display: flex; justify-content: center; align-items: center; gap: 10px; margin: 3px 0 0; }

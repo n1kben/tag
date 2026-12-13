@@ -178,6 +178,8 @@ const keys = new Set<string>();
 // samples still gets one input tick. Clear them when a menu takes over.
 const taps = new Set<string>();
 const padTaps = new Map<number, Set<number>>();
+const menuHolds = new Map<number, Set<number>>();
+export const CONFIRM_KEYS = new Set(['Enter', 'NumpadEnter', 'Space']);
 
 export function latchPad(index: number, button: number): void {
   let taps = padTaps.get(index);
@@ -190,12 +192,23 @@ export function clearTaps(): void {
   padTaps.clear();
 }
 
+/** A held menu press must not jump, tag or use an item as play resumes. */
+export function resumeInput(src: InputSource): void {
+  if (src === 'keys') {
+    taps.clear();
+    for (const code of CONFIRM_KEYS) keys.delete(code);
+    return;
+  }
+  const pad = padsFor(src)[0];
+  padTaps.delete(src.index);
+  if (pad) menuHolds.set(pad.index, new Set([0, 1].filter(i => pad.buttons[i]?.pressed)));
+}
+
 window.addEventListener('keydown', e => {
   if (e.target instanceof HTMLInputElement) return;
-  if (!e.repeat) taps.add(e.code);
-  keys.add(e.code);
+  if (!e.repeat) { taps.add(e.code); keys.add(e.code); }
   lastUsed = 'keys';
-  if (['Space', 'Enter', 'NumpadEnter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+  if (CONFIRM_KEYS.has(e.code) || ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', e => keys.delete(e.code));
 window.addEventListener('blur', () => { keys.clear(); clearTaps(); });
@@ -221,7 +234,14 @@ export function readInput(src: InputSource, touch: boolean): Input {
   for (const pad of padsFor(src)) {
     const ax = pad.axes[0] ?? 0, az = pad.axes[1] ?? 0;
     if (Math.hypot(ax, az) > 0.2) { mx = ax; mz = az; gamepadUsed(); }
-    const btn = (i: number) => pad.buttons[i]?.pressed || padTaps.get(pad.index)?.has(i);
+    const latched = padTaps.get(pad.index);
+    const held = menuHolds.get(pad.index);
+    if (held) {
+      // A fresh tap can arrive between two simulation ticks.
+      for (const i of held) if (!pad.buttons[i]?.pressed || latched?.has(i)) held.delete(i);
+      if (!held.size) menuHolds.delete(pad.index);
+    }
+    const btn = (i: number) => latched?.has(i) || (pad.buttons[i]?.pressed && !held?.has(i));
     if (pad.buttons.some(x => x.pressed)) gamepadUsed();
     if (padBinds('jump', pad.id).some(btn)) b |= BTN_JUMP;
     for (const [i, slot] of SLOTS.entries()) if (padBinds(slot, pad.id).some(btn)) b |= BTN_ACTION | SLOT_BUTTONS[i];
@@ -229,7 +249,7 @@ export function readInput(src: InputSource, touch: boolean): Input {
     if (btn(13)) mz = 1;
     if (btn(14)) mx = -1;
     if (btn(15)) mx = 1;
-    padTaps.get(pad.index)?.clear();
+    latched?.clear();
   }
   const t = touch ? readTouch() : null;
   if (t) {

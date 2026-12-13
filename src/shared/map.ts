@@ -1,5 +1,7 @@
 // Toybox Towers. Low obstacles are jumpable, clip ladders lead to high routes
 // or let a falling player scramble back from an alley.
+import { deckAt, routesFor, type Routes } from './routes';
+
 export type RoofStyle = 'cream' | 'terra' | 'mint' | 'garden' | 'plaza' | 'tower';
 
 export interface Building {
@@ -276,9 +278,11 @@ export class GameMap {
   readonly solids: Solid[];
   readonly ladders: Ladder[];
   readonly drums: { x: number; z: number }[];
+  readonly routes: Routes;
 
   constructor(readonly roofIds: number[]) {
     const ids = new Set(roofIds);
+    this.routes = routesFor(ids);
     this.buildings = BUILDINGS.filter(b => ids.has(b.id));
     // Planks only if every roof they touch is in play
     this.bridges = BRIDGES.filter(br => BUILDINGS.filter(b => overlaps(br, b)).every(b => ids.has(b.id)));
@@ -312,7 +316,7 @@ export class GameMap {
   }
 
   /** Highest walkable top under a point, or -Infinity over the void. `broken` = collapsed plank indices. */
-  heightAt(x: number, z: number, broken?: ReadonlySet<number>): number {
+  heightAt(x: number, z: number, broken?: ReadonlySet<number>, tick?: number): number {
     let h = -Infinity;
     const b0 = this.buildings.length, b1 = b0 + this.bridges.length;
     for (let i = 0; i < this.solids.length; i++) {
@@ -322,6 +326,7 @@ export class GameMap {
         h = s.top;
       }
     }
+    if (h === -Infinity && tick !== undefined && deckAt(this.routes.decks, x, z, tick)) return ROOF_H;
     return h === ROOF_H && this.drumAt(x, z) ? DRUM_HEIGHT : h;
   }
 

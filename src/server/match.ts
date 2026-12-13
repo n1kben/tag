@@ -1,9 +1,9 @@
-// One deathmatch. Humans chase together first, then everyone switches at halftime.
+// One deathmatch. Humans play together against bots and switch at halftime.
 // In friend-only rooms the two sides are assigned once in join order.
 import {
   TICK_DT, TICK_RATE, SNAPSHOT_EVERY, PLAYER_RADIUS, SAFE_FALL_SPEED, FATAL_FALL_SPEED, KILL_Y, MAX_HP,
   STAB_RANGE, STAB_ARC_COS, STAB_DAMAGE, STAB_HEIGHT, UNLAG_MAX_TICKS, UNLAG_NOW_SLACK,
-  COUNTDOWN, HALF_TIME, RESULT_TIME, RESPAWN_TIME, SPAWN_PROTECTION, STOMP_STUN, PLANK_CRACK_TIME, PLANK_FIX_TIME,
+  COUNTDOWN, RESULT_TIME, RESPAWN_TIME, SPAWN_PROTECTION, STOMP_STUN, PLANK_CRACK_TIME, PLANK_FIX_TIME,
 } from '../shared/constants';
 import { CREW_SPAWNS, FULL_MAP, mapFor, type GameMap } from '../shared/map';
 import { newBody, stepBody, copyBody, type Body, type Dyn, type Input, type Role, type Status } from '../shared/sim';
@@ -13,6 +13,8 @@ import {
   type NetPlayer, type Phase, type Score, type ServerMessage, type Snapshot, type Standing, type Trick,
 } from '../shared/protocol';
 import { Brain } from './bots';
+import { DEFAULT_RULES, halfTime, opposite } from '../shared/rules';
+import { fanAt, floorMotion } from '../shared/routes';
 import { ItemSystem, credit, reflect } from './items';
 
 const INPUT_BANK = 60; // ticks of input a player can catch up on after a stall (1s)
@@ -81,7 +83,7 @@ export class Match {
   private readonly vsBots: boolean;
   private started = false;
 
-  constructor(private host: MatchHost, roster: LobbyPlayer[], roofs?: number[], readonly matchId = 1) {
+  constructor(private host: MatchHost, roster: LobbyPlayer[], roofs?: number[], readonly matchId = 1, readonly rules = DEFAULT_RULES) {
     this.map = roofs ? mapFor(roofs) : FULL_MAP;
     this.vsBots = roster.some(p => p.bot) && roster.some(p => !p.bot);
     for (const p of roster) this.addPlayer(p);
@@ -92,8 +94,9 @@ export class Match {
   }
 
   addPlayer(p: LobbyPlayer): MPlayer {
-    const hunters = this.players.filter(q => q.initialRole === 'tagger').length;
-    const initialRole = (this.vsBots ? !p.bot : hunters * 2 <= this.players.length) ? 'tagger' : 'runner';
+    const first = this.rules.first;
+    const home = this.players.filter(q => q.initialRole === first).length;
+    const initialRole = (this.vsBots ? !p.bot : home * 2 <= this.players.length) ? first : opposite(first);
     const mp: MPlayer = {
       id: p.id, name: p.name, character: p.character, bot: p.bot, connected: true,
       body: newBody(this.map, 0, 0), input: { mx: 0, mz: 0, b: 0 }, queue: [], viewTick: 0, lastSeq: 0,
@@ -101,7 +104,7 @@ export class Match {
       initialRole, role: this.half === 1 ? initialRole : opposite(initialRole), kit: p.kit ?? DEFAULT_LOADOUT,
       hp: MAX_HP, alive: false, frozen: 0, chilled: 0, blind: 0, resist: 0,
       stabPending: false, shovedBy: 0, shovedT: 0, respawnT: this.started ? 0.25 : 0, prot: 0, stun: 0,
-      score: emptyScore(p.id), chain: 0, lastDrop: -Infinity, brain: p.bot ? new Brain() : null,
+      score: emptyScore(p.id), chain: 0, lastDrop: -Infinity, brain: p.bot ? new Brain(this.rules.difficulty) : null,
     };
     this.players.push(mp);
     return mp;
@@ -179,7 +182,9 @@ export class Match {
       const b = roofs[Math.floor(Math.random() * roofs.length)];
       const px = b.x0 + 1 + Math.random() * (b.x1 - b.x0 - 2);
       const pz = b.z0 + 1 + Math.random() * (b.z1 - b.z0 - 2);
-      if (this.map.drumAt(px,pz)) continue;
+      const routes = this.map.routes;
+      if (this.map.drumAt(px,pz) || fanAt(routes.fans, px, pz) || floorMotion(routes, px, pz)) continue;
+      if (routes.doors.some(d => Math.hypot(d.x - px, d.z - pz) < 1.65)) continue;
       if (this.map.props.some(pr => Math.abs(pr.x - px) < pr.w / 2 + 0.6 && Math.abs(pr.z - pz) < pr.d / 2 + 0.6)) continue;
       let nearest = 20, rival = 25;
       for (const q of others) {
@@ -192,7 +197,7 @@ export class Match {
       const fit = Math.min(5.2, nearest) - Math.abs(rival - desired) * .68 - Math.max(0, 4.8 - rival) * 2;
       if (fit > best) { best = fit; x = px; z = pz; }
     }
-    p.body = newBody(this.map, x, z);
+    p.body = newBody(this.map, x, z, this.tick);
     p.body.facing = crew ? -x * .27 : Math.atan2(-x, -3 - z);
     p.alive = true;
     p.hp = MAX_HP;
@@ -217,7 +222,7 @@ export class Match {
     if (this.timeLeft < 1e-7) {
       if (this.phase === 'start') {
         this.phase = 'chase';
-        this.timeLeft = HALF_TIME;
+        this.timeLeft = halfTime(this.rules, this.half);
       } else if (this.phase === 'chase') {
         if (this.half === 1) this.startHalf(2);
         else { this.phase = 'end'; this.timeLeft = RESULT_TIME; this.items.active = []; }
@@ -310,7 +315,7 @@ export class Match {
       if (++p.waitT > STALL_TICKS && p.credit >= 1) {
         p.credit--;
         p.owed = Math.min(INPUT_BANK, p.owed + 1);
-        this.runInput(p, { mx: 0, mz: 0, b: 0 });
+        this.runInput(p, { mx: 0, mz: 0, b: 0, miss: p.input.miss });
       }
       return;
     }
@@ -329,6 +334,8 @@ export class Match {
   private runInput(p: MPlayer, input: Input): void {
     const st = this.status(p);
     const ev = stepBody(this.map, p.body, input, st, TICK_DT, this.dynFor(p));
+    if (ev.route === 'door') p.hist = [];
+    if (ev.route) this.emit({ k: 'route', toy: ev.route, by: p.id, x: p.body.x, y: p.body.y, z: p.body.z });
     if (ev.stomped !== null) this.stomp(p, ev.stomped);
     if (ev.bouncedOff !== null) credit(p, ev.bouncedOff, 'Edge block');
     if (ev.lunged || ev.used.length) p.prot = 0;
@@ -339,13 +346,14 @@ export class Match {
       this.events.push({ k: 'stab', by: p.id });
     }
     if (p.stabPending && !st.frozen && !st.locked && !p.body.impulse) {
-      if (p.body.lunge > 0) this.tryStab(p);
-      else {
+      if (p.body.lunge > 0) {
+        if (!input.miss) this.tryStab(p);
+      } else {
         p.stabPending = false;
         // A bot that followed a sidestep into a gap just missed its tag.
         // Give the bait credit only until the bot recovers or lands.
         if (p.brain?.tagTarget && !p.shovedT && !p.body.grounded && !p.body.climbing
-          && !Number.isFinite(this.map.heightAt(p.body.x, p.body.z, this.broken))) {
+          && !Number.isFinite(this.map.heightAt(p.body.x, p.body.z, this.broken, p.body.tick))) {
           credit(p, p.brain.tagTarget, 'Fake-out');
         }
       }
@@ -366,15 +374,12 @@ export class Match {
     return this.players.find(q => q.id === p.shovedBy && this.enemies(q, p)) ?? null;
   }
 
-  /**
-   * Where a player was at (fractional) tick v, from the history; v is clamped to the last
-   * UNLAG_MAX_TICKS. Null if they weren't alive then.
-   */
+  /** Position at a fractional view tick, bounded by the rewind window. */
   private rewound(t: MPlayer, v: number): { x: number; y: number; z: number } | null {
     v = Math.max(this.tick - UNLAG_MAX_TICKS, Math.min(this.tick, v));
     const h = t.hist;
     if (v >= this.tick || !h.length) return t.alive ? t.body : null;
-    // A view from a previous life can't hit this spawn.
+    // A view from a previous life or the other side of a door can't hit this one.
     if (v < h[0].t) return null;
     for (let i = h.length; i > 0; i--) {
       const a = h[i - 1];
@@ -453,6 +458,9 @@ export class Match {
   /** Other living players as solid bodies for this player's physics step (plus collapsed planks). */
   private dynFor(p: MPlayer): Dyn {
     return {
+      // Spread bunched inputs over the missing server ticks. A late packet
+      // can spend banked movement credit but can't rewind a moving floor.
+      tick: Math.max(p.body.tick, this.tick - Math.min(p.credit, p.queue.length)),
       bodies: this.players.filter(q => q !== p && q.alive).map(q => ({ id: q.id, x: q.body.x, y: q.body.y, z: q.body.z, role: q.role })),
       broken: this.broken,
     };
@@ -500,7 +508,7 @@ export class Match {
       id: p.id, x: b.x, y: b.y, z: b.z, vx: b.vx, vy: b.vy, vz: b.vz, f: b.facing,
       hp: Math.round(p.hp), alive: p.alive, role: p.role, frozen: p.frozen, chilled: p.chilled,
       lunge: b.lunge, aiming: b.aimTicks / CHARGE_TICKS, item: p.kit[b.aimSlot] ?? null,
-      prot: p.prot > 0, guard: b.guard > 0, rush: !!(b.rush || b.impulse || b.hop > 1), windup: p.brain?.winding ?? false,
+      prot: p.prot > 0, guard: b.guard > 0, rush: !!(b.rush || b.impulse || b.wind || b.coast || b.hop > 1), windup: p.brain?.winding ?? false,
       climbing: b.climbing, stun: p.stun,
     };
   }
@@ -528,8 +536,4 @@ export class Match {
   private broadcast(msg: ServerMessage): void {
     for (const p of this.players) if (!p.bot && p.connected) this.host.send(p.id, msg);
   }
-}
-
-function opposite(role: Role): Role {
-  return role === 'runner' ? 'tagger' : 'runner';
 }

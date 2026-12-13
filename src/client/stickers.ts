@@ -45,7 +45,10 @@ export function tint(kind: ItemId): string {
 }
 
 const symbols = {
+  pencil: '<path d="m4 15 11-11 5 5L9 20l-6 1zM13 6l5 5M4 15l5 5"/>',
   play: '<path d="M8 4 20 12 8 20Z" fill="currentColor"/>',
+  gamepad: '<path d="M9 6h6c4-2 6 1 7 9q0 7-6 1H8q-8 7-6-2C3 6 5 4 9 6Z"/><path d="M6 11h4m-2-2v4m7-1h.1m2.8-2h.1"/>',
+  rules: '<path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
   friends: '<circle cx="9" cy="7" r="3.3"/><path d="M2 20v-1a7 6 0 0 1 14 0v1Zm14-16a3 3 0 0 1 0 6m2 3q4 1 4 7h-3"/>',
   ticket: '<path d="M2 5h20v5a2 2 0 0 0 0 4v5H2v-5a2 2 0 0 0 0-4zM15 6v2m0 3v2m0 3v2"/>',
   cog: '<path d="M10 2h4l1 3 3 1 3-.4 1.5 3.5L20 12l2.5 3-2 3.5-3-.5-2.5 1-1 3h-4l-1-3-3-1-3 .5L1.5 15 4 12 1.5 9 3 5.5 6 6l3-1Z"/><circle cx="12" cy="12" r="3.5"/>',

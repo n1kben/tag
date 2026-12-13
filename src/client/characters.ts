@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { mat, addMist } from './world';
+import { mat, addMist } from './models';
 import { COLOR_RUNNER, COLOR_TAGGER } from '../shared/constants';
 import { ITEMS, type ItemId, type Point } from '../shared/items';
 import type { Role } from '../shared/sim';

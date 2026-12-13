@@ -9,21 +9,49 @@ import { Character, ToyBurst } from './characters';
 import { Fx } from './fx';
 import { UI, esc, loadKit, MAX_SEATS, SEAT_COLORS, type HudState, type Rect, type SeatHud } from './ui';
 import { Network } from './net';
-import { readInput, isHeld, clearTaps, latchPad, setMenuOwner, setSeatSources, lastDevice, noteDevice, sameSource, sourceTaken, connectedPads, padsFor, rumble, type InputSource } from './input';
+import { readInput, isHeld, clearTaps, resumeInput, latchPad, setMenuOwner, setSeatSources, lastDevice, noteDevice, sameSource, sourceTaken, connectedPads, padsFor, rumble, CONFIRM_KEYS, type InputSource } from './input';
 import { onTouchMenu, touchBoardHeld, updateTouch } from './touch';
-import { onPadPress, padBoardHeld, padPresses, pickPad, pollPad } from './pad';
+import { START, menuButtons, onPadPress, padBoardHeld, padPresses, pickPad, pollPad } from './pad';
 import { sfx, spatial, toggleMusic, music } from './audio';
 import { CHARGE_TICKS, ITEMS } from '../shared/items';
 import { ClientNet, lerpAngle } from './netcode';
 import { INPUT_REDUNDANCY } from '../shared/wire';
-import { FULL_MAP, mapFor, roofsForPlayers } from '../shared/map';
-import { TICK_DT, TICK_RATE, CHARACTERS, HALF_TIME, PARTY_BOTS } from '../shared/constants';
+import { FULL_MAP, mapFor, roofsForPlayers, type GameMap } from '../shared/map';
+import { deckAt, deckPose, fanAt, floorMotion } from '../shared/routes';
+import type { Body } from '../shared/sim';
+import { TICK_DT, TICK_RATE, CHARACTERS, PARTY_BOTS } from '../shared/constants';
+import { DEFAULT_RULES, halfTime } from '../shared/rules';
 import { compareScores, type GameEvent, type LobbyPlayer, type Phase, type ServerMessage, type Snapshot, type Standing } from '../shared/protocol';
 
 type Mode = 'title' | 'lobby' | 'match' | 'end';
 
-const PRACTICE_BOTS = 5; // PLAY VS BOTS: the lobby starts with these
+const PRACTICE_BOTS = 5; // Starting crowd in Play solo
 const NO_INPUT = { mx: 0, mz: 0, b: 0 };
+
+function actionHint(map: GameMap, b: Body): string {
+  if (b.climbing) return 'Jump sideways to break away';
+  const { x, z, y } = b;
+  const { doors, fans, decks, discs } = map.routes;
+  if (b.grounded && y < .35) {
+    if (map.drumAt(x, z)) return 'Jump for a big bounce';
+    if (fanAt(fans, x, z)) return 'Jump to ride the wind';
+    const door = doors.find(d => !b.doorLock && Math.hypot(x - d.x, z - d.z) < 2.26);
+    if (door) {
+      const direction = (Math.abs(door.to.z - z) < 5 ? '' : door.to.z > z ? 'south' : 'north') + (door.to.x > x ? 'east' : 'west');
+      return (door.pair ? 'Diamond door' : 'Star door') + ' · Walk through to go ' + direction;
+    }
+    if (floorMotion(map.routes, x, z)) {
+      return discs.some(d => Math.hypot(x - d.x, z - d.z) <= d.radius)
+        ? 'Run with the spin, then jump' : 'Jump at the end for extra speed';
+    }
+    const deck = deckAt(decks, x, z, b.tick);
+    if (deck?.kind === 'drawer' && deckPose(deck, b.tick).warning) return 'Closing! Jump!';
+    if (deck?.kind === 'book') return 'Ride the book, then jump';
+    if (deck?.kind === 'ruler') return 'Jump as the ruler swings past';
+  }
+  return map.ladders.some(l => Math.abs(x - l.x) < .86 && z >= l.z && z < l.z + 1.32
+    && y >= l.foot && y < l.top - .35) ? 'Push up to climb' : '';
+}
 
 /** One local player. */
 interface Seat {
@@ -55,6 +83,9 @@ export function startGame(): void {
 
   let mode: Mode = 'title';
   let roomId = '';
+  let solo = false;
+  let hostId = -1;
+  let rules = DEFAULT_RULES;
   let menuSeat: Seat | null = null; // whose in-match menu is open (their player stands still)
   let lobbyPlayers: LobbyPlayer[] = [];
   let lastStandings: Standing[] | undefined;
@@ -149,7 +180,7 @@ export function startGame(): void {
     const src = { index: pad.index, id: pad.id };
     // P1 takes it (and it drives the menus from this very press)
     if (mode === 'title' || (seats.length === 1 && p1Device === null)) { adopt(src); return false; }
-    if ((button !== 0 && button !== 9) || !canJoin(src)) return false; // A or Start
+    if ((button !== menuButtons(pad.id).confirm && button !== START) || !canJoin(src)) return false;
     join(src);
     return true;
   });
@@ -181,10 +212,14 @@ export function startGame(): void {
       if (e.target instanceof HTMLInputElement || e.code === 'Tab') return;
       e.preventDefault();
       e.stopImmediatePropagation();
+      if (e.repeat) return;
       if (e.code !== 'Escape') take('keys');
       else cancelWait();
     };
-    const listenPad = () => pickPad(pad => { if (!take({ index: pad.index, id: pad.id })) listenPad(); });
+    const listenPad = () => pickPad((pad, button) => {
+      if (button === menuButtons(pad.id).back) cancelWait();
+      else if (!take({ index: pad.index, id: pad.id })) listenPad();
+    });
     window.addEventListener('keydown', onKey, { capture: true });
     listenPad();
     stopWait = () => { window.removeEventListener('keydown', onKey, { capture: true }); pickPad(null); };
@@ -210,9 +245,9 @@ export function startGame(): void {
     for (const { pad, button } of padPresses()) {
       const seat = seats.find(s => s !== p1 && padsFor(s.src)[0]?.index === pad.index);
       if (!seat) continue;
-      if (button === 1) dropSeat(seat);
+      if (button === menuButtons(pad.id).back) dropSeat(seat);
       else if (button === 4 || button === 5) changeCharacter(seat, button === 4 ? -1 : 1);
-      else if (button === 9) readyAll();
+      else if (button === START) readyAll();
     }
   }
 
@@ -239,7 +274,10 @@ export function startGame(): void {
   }
 
   function refreshLobby(): void {
-    if (mode === 'lobby') ui.updateLobby(roomId, lobbyPlayers, seats.map(s => ({ id: s.id, device: s.src, changing: waiting?.seat === s })), lobbyInMatch, lastStandings, !!waiting && !waiting.seat);
+    if (mode !== 'lobby') return;
+    ui.updateLobby({ code: solo ? '' : roomId, hostId, rules }, lobbyPlayers,
+      seats.map(s => ({ id: s.id, device: s.src, changing: waiting?.seat === s })),
+      lobbyInMatch, lastStandings, !!waiting && !waiting.seat);
   }
 
   /** Split-screen layout in CSS px: full, side by side, or a 2×2 grid (three players leave the board a quarter). */
@@ -257,7 +295,7 @@ export function startGame(): void {
     music('lobby');
     clearTaps();
     ui.showTitle({
-      practice: () => { sfx.ui(); net.send({ type: 'create_room', kit: loadKit(0), bots: PRACTICE_BOTS }); ui.setStatus('Creating room…'); },
+      practice: () => { sfx.ui(); net.send({ type: 'create_room', solo: true, kit: loadKit(0), bots: PRACTICE_BOTS }); ui.setStatus('Getting ready…'); },
       create: () => { sfx.ui(); net.send({ type: 'create_room', kit: loadKit(0), bots: PARTY_BOTS }); ui.setStatus('Creating room…'); },
       join: code => { sfx.ui(); net.send({ type: 'join_room', roomId: code, kit: loadKit(0) }); ui.setStatus('Joining…'); },
     });
@@ -276,6 +314,7 @@ export function startGame(): void {
       controlsFor: n => setMenuOwner(n === null ? null : seats[n]?.src ?? null),
       dropSeat: n => { if (seats[n]) dropSeat(seats[n]); },
       ready: readyAll,
+      rules: next => net.send({ type: 'rules', rules: next }),
       addBot: () => net.send({ type: 'add_bot' }),
       removeBot: () => net.send({ type: 'remove_bot' }),
       leave: leave,
@@ -302,7 +341,11 @@ export function startGame(): void {
     ui.showMenu({
       resume: closeMenu,
       changeDevice: () => startWait(seat),
-      controls: () => ui.showControls(seat.src, () => { ui.showHud(); openMenu(seat); }),
+      controls: () => ui.showControls(seat.src, () => {
+        ui.showHud();
+        openMenu(seat);
+        ui.root.querySelector<HTMLElement>('.menu [data-a=controls]')?.focus({ preventScroll: true });
+      }),
       dropOut: seat !== p1 ? () => { closeMenu(); dropSeat(seat); } : undefined,
       leave: () => { closeMenu(); leave(); },
     }, seats.length > 1 ? seat.n : null, seat.src, waiting?.seat === seat);
@@ -310,9 +353,9 @@ export function startGame(): void {
   }
 
   function closeMenu(): void {
-    clearTaps();
     const seat = menuSeat;
     if (!seat) return;
+    resumeInput(seat.src);
     menuSeat = null;
     if (waiting?.seat === seat) cancelWait();
     setMenuOwner(null);
@@ -324,16 +367,17 @@ export function startGame(): void {
   const keyboardSeat = () => seats.find(s => s.src === 'keys') ?? p1;
 
   window.addEventListener('keydown', e => {
-    if (e.target instanceof HTMLInputElement || ui.root.querySelector('.screen.sky.on')) return; // CONTROLS has its own keys
+    if (e.target instanceof HTMLInputElement || ui.root.querySelector('.screen.sky.on') || e.repeat) return;
     if (mode === 'match' && e.code === 'Escape') {
-      if (menuSeat) closeMenu(); else openMenu(keyboardSeat());
+      if (!menuSeat) openMenu(keyboardSeat());
     } else if (mode === 'title') {
       adopt('keys');
-    } else if (mode === 'lobby' && (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space')) {
-      if (canJoin('keys')) join('keys');
+    } else if (mode === 'lobby' && CONFIRM_KEYS.has(e.code)) {
+      if (canJoin('keys')) { e.preventDefault(); join('keys'); }
     } else if (mode === 'lobby' && e.code === 'Escape') {
       const kb = seats.find(s => s !== p1 && s.src === 'keys');
       if (kb) dropSeat(kb);
+      else if (ui.lobbyShowing()) leave();
     }
   });
 
@@ -342,7 +386,7 @@ export function startGame(): void {
   /** Start on a player's pad opens their menu (Start in the open menu is RESUME, handled by pad.ts). */
   function menuPadButtons(): void {
     for (const { pad, button } of padPresses()) {
-      if (button !== 9) continue;
+      if (button !== START) continue;
       const seat = seats.find(s => padsFor(s.src).some(p => p.index === pad.index));
       if (seat) { openMenu(seat); return; }
     }
@@ -355,18 +399,32 @@ export function startGame(): void {
       case 'welcome':
         p1.id = cn.myId = msg.playerId;
         roomId = msg.roomId;
-        if (!msg.practice) history.replaceState(null, '', `${location.pathname}${location.search}#${msg.roomId}`);
-        if (!msg.practice) showLobby();
+        solo = msg.solo;
+        if (!msg.practice) {
+          lobbyPlayers = [];
+          lastStandings = undefined;
+          rules = DEFAULT_RULES;
+          history.replaceState(null, '', location.pathname + location.search + (solo ? '' : '#' + roomId));
+          // Wait for the roster before drawing a menu. Otherwise a single
+          // gamepad frame can focus Leave while Start is still disabled.
+          mode = 'lobby';
+        }
         break;
-      case 'lobby':
+      case 'lobby': {
+        const entering = mode === 'lobby' && lobbyPlayers.length === 0;
+        hostId = msg.hostId;
+        rules = msg.rules;
         lobbyPlayers = msg.players;
         lastStandings = msg.lastStandings;
         lobbyInMatch = msg.inMatch;
         ui.setNames(msg.players);
-        refreshLobby();
+        if (entering) showLobby();
+        else refreshLobby();
         if (mode === 'match' && !msg.inMatch) { cleanupMatch(); showLobby(); }
         break;
+      }
       case 'match_start':
+        rules = msg.rules;
         matchId = msg.matchId;
         ui.setNames(msg.roster);
         startMatch(msg.roster);
@@ -425,7 +483,7 @@ export function startGame(): void {
   function startMatch(roster: LobbyPlayer[]): void {
     cleanupMatch();
     mode = 'match';
-    clearTaps();
+    for (const seat of seats) resumeInput(seat.src);
     music(null); // the lobby song fades to silence; the match song comes in with the gong
     cancelWait();
     setMenuOwner(null);
@@ -476,7 +534,7 @@ export function startGame(): void {
       seat.aimZoom = 0;
       const tag = me.role === 'tagger';
       seat.hud.banner(tag ? 'CHASE!' : 'RUN!', tag
-        ? `${HALF_TIME}s · Get close and tag the runners` : `${HALF_TIME}s · Longest life wins`, tag ? '#ffda44' : '#56efce', 1900);
+        ? `${halfTime(rules, snap.half)}s · Get close and tag the runners` : `${halfTime(rules, snap.half)}s · Longest life wins`, tag ? '#ffda44' : '#56efce', 1900);
       if (seat === p1) { dead.clear(); fx.hideArc(); sfx.beep(true); }
     }
     if (seat !== p1) return;
@@ -505,7 +563,11 @@ export function startGame(): void {
     const { ev } = step;
     const pred = cn.pred!;
     const c = chars.get(seat.id);
-    if (ev.jumped) {
+    if (ev.route) {
+      routeEffect(ev.route, pred.x, pred.y, pred.z, true);
+      rumble(seat.src, 85, .45);
+      if (ev.route === 'door') seat.camTarget.set(pred.x, pred.y, pred.z);
+    } else if (ev.jumped) {
       fx.puff(pred.x, pred.y, pred.z, 5);
       if (pred.vy > 14) {
         sfx.boing();
@@ -560,6 +622,31 @@ export function startGame(): void {
     safely(events, e => onOwnEvent(seat, e));
   }
 
+  function routeEffect(toy: 'fan' | 'door' | 'launch', x: number, y: number, z: number, local = false): void {
+    const sound = local ? { vol: 1, pan: 0 } : hear(x, z);
+    if (toy === 'door') {
+      // The chaser at the entrance sees and hears the runner disappear.
+      // A friend waiting at the matching door gets the same signal.
+      const door = world.map.routes.doors.find(d => Math.hypot(d.x - x, d.z - z) < 2);
+      const color = door?.pair ? 0x7affff : 0xffda49;
+      if (sound.vol > .01) {
+        fx.puff(x, y + .5, z, 15, 0xff81e8, .16);
+        fx.ring(x, y, z, color, 1.7, .3);
+      }
+      const entry = door && hear(door.to.x, door.to.z);
+      if (door && entry && entry.vol > .01) {
+        fx.puff(door.to.x, y + .6, door.to.z, 8, color, .13);
+        fx.ring(door.to.x, y, door.to.z, color, 1.3, .24);
+      }
+      const { vol, pan } = entry && entry.vol > sound.vol ? entry : sound;
+      if (vol > .01) sfx.warp(local ? vol : vol * .6, pan);
+    } else if (sound.vol > .01) {
+      fx.ring(x, y, z, toy === 'fan' ? 0x7affff : 0xffb440, 1.35, .22);
+      fx.puff(x, y + .12, z, 5);
+      sfx.swish(local ? sound.vol : sound.vol * .6, sound.pan);
+    }
+  }
+
   function onEvent(e: GameEvent): void {
     if (mode !== 'match') return;
     const posOf = (id: number) => {
@@ -569,6 +656,11 @@ export function startGame(): void {
       return c ? { x: c.root.position.x, y: c.root.position.y, z: c.root.position.z, facing: c.root.rotation.y } : null;
     };
     switch (e.k) {
+      case 'route': {
+        if (isLocal(e.by)) break;
+        routeEffect(e.toy, e.x, e.y, e.z);
+        break;
+      }
       case 'stab': {
         if (isLocal(e.by)) break; // already predicted locally
         const p = posOf(e.by);
@@ -713,9 +805,8 @@ export function startGame(): void {
     // Judged before pollPad: a press that closes a menu (or leaves CONTROLS for the lobby) mustn't also act on what's under it
     const menuWasOpen = menuSeat !== null;
     const lobbyWasUp = mode === 'lobby' && ui.lobbyShowing();
-    // An invite can take you straight into play without a title/lobby press.
-    // Let the first deliberate stick movement claim that unassigned seat.
-    if (mode === 'match' && seats.length === 1 && !lastDevice()) {
+    // A stick can be the first input, including on an invite that skips Home.
+    if (seats.length === 1 && !waiting && (!lastDevice() || (mode === 'title' && p1.src === 'keys'))) {
       const pad = connectedPads().find(p => Math.hypot(p.axes[0] ?? 0, p.axes[1] ?? 0) > .5);
       if (pad) {
         const src = { index: pad.index, id: pad.id };
@@ -750,6 +841,7 @@ export function startGame(): void {
     if (mode === 'match') renderMatch(dt, split.rects, split.spare);
     else {
       if (devCam) {
+        world.moveToys(now / 1000 * TICK_RATE);
         fitCamera(world.camera, split.rects[0]);
         aimCamera(world.camera, devCam[0], 0, devCam[1], devCam[2] || CAMERA_DIST);
       }
@@ -816,6 +908,8 @@ export function startGame(): void {
 
   function renderMatch(dt: number, rects: Rect[], spare: Rect | null): void {
     const now = performance.now();
+    const clock = cn.pred && cn.latest?.me?.alive ? cn.pred.tick - 1 + acc / TICK_DT : cn.renderTick;
+    world.moveToys(phase === 'end' ? cn.latest?.tick ?? clock : clock);
     for (const s of seats) s.cn.advance(dt, now);
     const due = cn.dueEvents(now);
     playEvents(due);
@@ -848,7 +942,7 @@ export function startGame(): void {
         c.update(dt, {
           speed: Math.hypot(pred.vx, pred.vz), vy: pred.vy, grounded: pred.grounded, lunge: pred.lunge,
           aiming: charging, frozen: me.frozen > 0, chilled: me.chilled > 0, stunned: me.stun > 0,
-          ground: world.map.heightAt(at.x, at.z, broken), climbing: pred.climbing, protected: !!pred.guard || remote.get(seat.id)?.prot, rushing: !!(pred.rush || pred.impulse || pred.hop > 1),
+          ground: world.map.heightAt(at.x, at.z, broken, pred.tick), climbing: pred.climbing, protected: !!pred.guard || remote.get(seat.id)?.prot, rushing: !!(pred.rush || pred.impulse || pred.coast || pred.wind || pred.hop > 1),
         });
         if (item) fx.showArc(seat.n, pred, item, broken);
         else fx.hideArc(seat.n);
@@ -871,7 +965,7 @@ export function startGame(): void {
       c.setItem(p.item);
       c.update(dt, {
         speed: Math.hypot(p.vx, p.vz), vy: p.vy, grounded: Math.abs(p.vy) < 0.01, lunge: p.lunge,
-        aiming: p.aiming, frozen: p.frozen > 0, chilled: p.chilled > 0, stunned: p.stun > 0, ground: world.map.heightAt(p.x, p.z, broken), climbing: p.climbing, protected: p.guard || p.prot, rushing: p.rush, winding: p.windup,
+        aiming: p.aiming, frozen: p.frozen > 0, chilled: p.chilled > 0, stunned: p.stun > 0, ground: world.map.heightAt(p.x, p.z, broken, cn.renderTick), climbing: p.climbing, protected: p.guard || p.prot, rushing: p.rush, winding: p.windup,
       });
       shown.add(id);
     }
@@ -908,7 +1002,8 @@ export function startGame(): void {
         x = at.x + pred.vx * .25;
         y = Math.max(0, at.y);
         z = at.z + pred.vz * .2;
-        if (aim) {
+        if (Math.hypot(at.x - t.x, at.z - t.z) > 10) t.set(at.x, y, at.z);
+        if (aim && Math.hypot(aim.x - at.x, aim.z - at.z) < 12) {
           const dx = aim.x - at.x, dz = aim.z - at.z;
           x += dx * (rect.w < 1.45 * rect.h ? .34 : .2);
           z += dz * (dz > 0 ? .52 : .28);
@@ -966,10 +1061,7 @@ export function startGame(): void {
           kit: me.kit, cooldowns: pred?.cooldowns ?? me.cooldowns, respawn: me.respawn,
           scores: standings, id: seat.id, threats,
           aimSlot: pred?.aimSlot ?? -1, hop: pred?.hop ?? 1,
-          climbHint: !pred ? null : pred.climbing ? 'hang'
-            : pred.grounded && pred.y < .35 && world.map.drumAt(pred.x, pred.z) ? 'bounce'
-            : world.map.ladders.some(l => Math.abs(pred.x - l.x) < .86 && pred.z >= l.z && pred.z < l.z + 1.32
-              && pred.y >= l.foot && pred.y < l.top - .35) ? 'grab' : null,
+          actionHint: pred ? actionHint(world.map, pred) : '',
         };
         seat.hud.updateHud(hud);
         if (seat === p1) updateTouch(split || menuSeat ? null : hud);

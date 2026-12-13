@@ -4,7 +4,7 @@ import { type ItemId, type Point, ITEMS, TAP_TICKS, advanceFlight, launch } from
 import type { Body } from '../shared/sim';
 import type { NetProjectile } from '../shared/protocol';
 import { FULL_MAP, type GameMap } from '../shared/map';
-import { mat } from './world';
+import { mat } from './models';
 
 interface Particle {
   mesh: THREE.Mesh;
@@ -195,7 +195,8 @@ export class Fx {
         this.projectiles.set(p.id, o);
         o.position.set(p.x, p.y, p.z);
       }
-      o.position.lerp(new THREE.Vector3(p.x, p.y, p.z), Math.min(1, dt * 30));
+      const pos = new THREE.Vector3(p.x, p.y, p.z);
+      o.position.lerp(pos, o.position.distanceToSquared(pos) > 64 ? 1 : Math.min(1, dt * 30));
       if (!p.field) o.rotation.x += dt * 8;
       else if (p.kind === 'fan') o.rotation.y += dt * 11;
       else if (p.kind !== 'syrup') o.rotation.y += dt * .9;
@@ -206,17 +207,18 @@ export class Fx {
     const arc = this.arc(seat);
     const f = launch(b, b.aimTicks);
     let done = false;
+    let tick = b.tick;
     for (let i = 0; i < arc.length; i++) {
       const dot = arc[i];
       dot.visible = !done;
       if (done) continue;
-      done = advanceFlight(f, this.map, broken) || advanceFlight(f, this.map, broken);
+      done = advanceFlight(f, this.map, broken, tick++) || advanceFlight(f, this.map, broken, tick++);
       dot.position.set(f.x, f.y, f.z);
       dot.scale.setScalar(done ? .135 : .065);
       (dot.material as THREE.MeshBasicMaterial).color.setHex(i % 2 ? ITEMS[kind].color : 0xffffff);
     }
     const target = this.targets[seat];
-    const ground = this.map.heightAt(f.x, f.z, broken);
+    const ground = this.map.heightAt(f.x, f.z, broken, tick - 1);
     target.visible = true;
     target.position.set(f.x, Math.max(f.y - .38, ground + .055), f.z);
     target.scale.setScalar(.52 + .047 * Math.sin(performance.now() * .014));

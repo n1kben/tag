@@ -95,7 +95,7 @@ function dispatch(ws: WebSocket, msg: ClientMessage): void {
       break;
     case 'create_room':
       leaveRoom(ws);
-      createRoom(ws, !!msg.practice, Number(msg.bots) || 0, msg.kit);
+      createRoom(ws, !!msg.practice, Number(msg.bots) || 0, msg.kit, msg.solo === true);
       break;
     case 'join_room':
       leaveRoom(ws);

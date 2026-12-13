@@ -1,11 +1,13 @@
-import type { Body, Role } from './sim';
+import type { Body, Input, Role } from './sim';
+import type { MatchRules } from './rules';
 import type { ItemId, Loadout, Point } from './items';
 
 export type Phase = 'start' | 'chase' | 'end';
 export type Half = 1 | 2;
 
 export type ClientMessage =
-  | { type: 'create_room'; practice?: boolean; bots?: number; kit?: Loadout }
+  | { type: 'create_room'; practice?: boolean; solo?: boolean; bots?: number; kit?: Loadout }
+  | { type: 'rules'; rules: MatchRules }
   | { type: 'join_room'; roomId: string; kit?: Loadout }
   | { type: 'profile'; name?: string; character?: number; kit?: Loadout }
   | { type: 'ready' }
@@ -13,7 +15,7 @@ export type ClientMessage =
   | { type: 'remove_bot' }
   | { type: 'leave' }
   | { type: 'ping'; t: number }
-  | { type: 'input'; seq: number; mx: number; mz: number; b: number; v?: number }
+  | ({ type: 'input'; seq: number; v?: number } & Input)
   | { type: 'rtc_start' }
   | { type: 'rtc_stop' }
   | { type: 'rtc_answer'; sdp: string }
@@ -98,6 +100,7 @@ export type KillCause = 'stab' | 'fall' | 'void';
 export type Trick = 'Ice drop' | 'Shatter' | 'Edge block' | 'Plank bait' | 'Fake-out' | 'Stomp' | 'Parry' | 'Air combo' | 'Knockout';
 
 export type GameEvent =
+  | ({ k: 'route'; by: number; toy: 'fan' | 'door' | 'launch' } & Point)
   | { k: 'stab'; by: number }
   | { k: 'hurt'; id: number; hp: number; cause: 'stab' | 'fall' }
   | ({ k: 'kill'; id: number; by: number | null; cause: KillCause; dx: number; dz: number; trick?: Trick; chain: number; runTicks?: number } & Point)
@@ -107,9 +110,9 @@ export type GameEvent =
   | ({ k: 'stomp'; by: number; id: number } & Point);
 
 export type ServerMessage =
-  | { type: 'welcome'; roomId: string; playerId: number; practice: boolean }
-  | { type: 'lobby'; players: LobbyPlayer[]; inMatch: boolean; lastStandings?: Standing[] }
-  | { type: 'match_start'; roster: LobbyPlayer[]; matchId: number; roofs: number[] }
+  | { type: 'welcome'; roomId: string; playerId: number; practice: boolean; solo: boolean }
+  | { type: 'lobby'; players: LobbyPlayer[]; inMatch: boolean; lastStandings?: Standing[]; hostId: number; rules: MatchRules }
+  | { type: 'match_start'; roster: LobbyPlayer[]; matchId: number; roofs: number[]; rules: MatchRules }
   | { type: 'match_end'; standings: Standing[] }
   | Snapshot
   | { type: 'ev'; tick: number; half: Half; events: GameEvent[] }

@@ -55,9 +55,9 @@ try {
       // Discard any idle prediction from the time spent loading the scene.
       if (request.type === 'input') seq = Math.max(seq, request.seq);
       if (request.type !== 'create_room') return;
-      send({ type: 'welcome', playerId: 1, practice: true, roomId: 'DEMO1' });
-      send({ type: 'lobby', players: roster, inMatch: true });
-      send({ type: 'match_start', roster, matchId: game.matchId, roofs: game.map.roofIds });
+      send({ type: 'welcome', playerId: 1, practice: true, solo: false, roomId: 'DEMO1' });
+      send({ type: 'lobby', players: roster, inMatch: true, hostId: 1, rules: game.rules });
+      send({ type: 'match_start', roster, matchId: game.matchId, roofs: game.map.roofIds, rules: game.rules });
       tick(); tick();
     });
   });

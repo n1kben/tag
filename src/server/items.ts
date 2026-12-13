@@ -1,5 +1,6 @@
 import { TICK_RATE, COYOTE_TIME } from '../shared/constants';
 import { advanceFlight, ITEMS, launch, type Flight, type ItemId, type Point } from '../shared/items';
+import { deckAt, carry, floorMotion } from '../shared/routes';
 import type { GameEvent, NetProjectile, Trick } from '../shared/protocol';
 import type { Match, MPlayer } from './match';
 
@@ -61,7 +62,7 @@ export class ItemSystem {
     const flight = style === 'throw' ? launch(b, held) : null;
     if (!flight) {
       // Traps also work on top of a hut, or laid while jumping over a landing.
-      pos.y = this.match.map.heightAt(pos.x, pos.z, this.match.broken) + 0.08;
+      pos.y = this.match.map.heightAt(pos.x, pos.z, this.match.broken, this.match.tick) + 0.08;
       if (!Number.isFinite(pos.y)) return;
     }
     this.active.push({ ...pos, id: this.nextId++, kind, owner: p.id, field: !flight, ticks: 0, flight });
@@ -73,10 +74,10 @@ export class ItemSystem {
   }
 
   private keep(item: ActiveItem): boolean {
-    const { map, broken, players } = this.match;
+    const { map, broken, players, tick } = this.match;
     const { kind, owner, flight } = item;
     if (flight) {
-      const hit = advanceFlight(flight, map, broken);
+      const hit = advanceFlight(flight, map, broken, tick);
       item.x = flight.x; item.y = flight.y; item.z = flight.z;
       if (!hit) return true;
       this.burst(kind, owner, item);
@@ -84,7 +85,7 @@ export class ItemSystem {
       item.flight = null;
       item.field = true;
       if (kind === 'syrup') {
-        item.y = map.heightAt(item.x, item.z, broken) + 0.08;
+        item.y = map.heightAt(item.x, item.z, broken, tick) + 0.08;
         if (!Number.isFinite(item.y)) return false;
       }
     }
@@ -92,7 +93,14 @@ export class ItemSystem {
     item.ticks++;
     const zone = kind === 'fan' || kind === 'syrup';
     if (item.ticks > (zone ? 3 : 5) * TICK_RATE) return false;
-    if (kind !== 'fan' && !Number.isFinite(map.heightAt(item.x, item.z, broken))) return false;
+    if (kind !== 'fan') {
+      if (item.ticks > 1 && item.y < .2) {
+        const deck = !map.buildingAt(item.x, item.z) && deckAt(map.routes.decks, item.x, item.z, tick - 1);
+        const move = deck ? carry(deck, item.x, item.z, tick) : floorMotion(map.routes, item.x, item.z);
+        if (move) { item.x += move.x; item.z += move.z; }
+      }
+      if (!Number.isFinite(map.heightAt(item.x, item.z, broken, tick))) return false;
+    }
     if (!zone && item.ticks < 9) return true; // arming delay
     for (const p of players) {
       if (!p.connected || !p.alive || p.prot > 0) continue;

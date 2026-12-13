@@ -1,5 +1,6 @@
 import { TICK_RATE } from './constants';
 import type { GameMap } from './map';
+import { throughDoor } from './routes';
 
 type Item = {
   name: string;
@@ -60,10 +61,13 @@ export function launch(p: Point & { facing: number }, held: number): Flight {
   return { x: p.x, y: p.y + 0.8, z: p.z, vx: x * speed, vy: 15 * (t + 1 / TICK_RATE) - 0.3 / t, vz: z * speed, ticks };
 }
 
-export function advanceFlight(f: Flight, map: GameMap, broken?: ReadonlySet<number>): boolean {
+export function advanceFlight(f: Flight, map: GameMap, broken?: ReadonlySet<number>, tick?: number): boolean {
   f.vy -= 30 / TICK_RATE;
-  const x = f.x + f.vx / TICK_RATE, y = f.y + f.vy / TICK_RATE, z = f.z + f.vz / TICK_RATE;
-  const h = map.heightAt(x, z, broken);
+  let x = f.x + f.vx / TICK_RATE, z = f.z + f.vz / TICK_RATE;
+  const y = f.y + f.vy / TICK_RATE;
+  const exit = map.routes && throughDoor(map.routes.doors, f, x, y, z);
+  if (exit) { x = exit.x; z = exit.z; }
+  const h = map.heightAt(x, z, broken, tick);
   if (y <= h + 0.1) return true;
   f.x = x; f.y = y; f.z = z;
   return --f.ticks <= 0;

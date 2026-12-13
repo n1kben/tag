@@ -51,8 +51,7 @@ export class Network {
         this.fallback();
       }
     }
-    const i = recent[recent.length - 1];
-    this.send({ type: 'input', seq: i.seq, mx: i.mx, mz: i.mz, b: i.b, v: i.v });
+    this.send({ type: 'input', ...recent[recent.length - 1] });
   }
 
   // A data channel can stay "open" even when one direction has stopped

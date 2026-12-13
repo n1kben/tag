@@ -6,6 +6,7 @@ import { compareScores, emptyScore, type GameEvent, type LobbyPlayer } from '../
 import { COUNTDOWN, HALF_TIME, RESPAWN_TIME, TICK_RATE, RESULT_TIME } from '../src/shared/constants';
 import { roofsForPlayers } from '../src/shared/map';
 import { DEFAULT_LOADOUT } from '../src/shared/items';
+import { isRules } from '../src/shared/rules';
 
 const player = (id: number, bot=false): LobbyPlayer => ({ id, name:'Friend '+id, character: id%8, bot, kit: DEFAULT_LOADOUT, ready: true });
 const friends = [1,2,3,4].map(id => player(id));
@@ -88,4 +89,25 @@ duel.startHalf(1);
 assert.deepEqual(duel.players.map(p=>p.role),['tagger','runner','tagger','runner']);
 duel.startHalf(2);
 assert.deepEqual(duel.players.map(p=>p.role),['runner','tagger','runner','tagger']);
+const rules = { first: 'runner', chase: 75, run: 120, difficulty: 'Hard' } as const;
+assert.ok(isRules(rules));
+for (const bad of [null, {}, { ...rules, run: -1 }, { ...rules, first: 'bot' }, { ...rules, chase: '90' },
+  { ...rules, difficulty: 'Unknown' }, { ...rules, difficulty: undefined }]) assert.ok(!isRules(bad));
+const flipped = new Match({ send() {}, onMatchEnd() {} }, [...friends, ...robots], roofsForPlayers(19), 2, rules);
+flipped.startHalf(1);
+assert.ok(flipped.players.every(p => p.bot ? p.brain?.difficulty === 'Hard' : !p.brain));
+flipped.timeLeft = 1/TICK_RATE;
+flipped.step();
+assert.equal(flipped.timeLeft, 120);
+assert.ok(flipped.players.every(p => p.role === (p.bot ? 'tagger' : 'runner')));
+flipped.timeLeft = 1/TICK_RATE;
+flipped.step();
+flipped.timeLeft = 1/TICK_RATE;
+flipped.step();
+assert.equal(flipped.timeLeft, 75);
+flipped.addPlayer(player(22));
+assert.ok(flipped.players.every(p => p.role === (p.bot ? 'runner' : 'tagger')));
+const friendsOnly = new Match({ send() {}, onMatchEnd() {} }, friends, roofsForPlayers(4), 3, rules);
+friendsOnly.startHalf(1);
+assert.deepEqual(friendsOnly.players.map(p => p.role), ['runner','tagger','runner','tagger']);
 console.log('PASS 4 vs 15, one timed swap, quick respawns, late join, score and friend-only sides');

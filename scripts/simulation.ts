@@ -6,8 +6,9 @@ import { Match } from '../src/server/match';
 import { roofsForPlayers } from '../src/shared/map';
 import { encodeSnapshot } from '../src/shared/wire';
 import { HALF_TIME, TICK_RATE, COUNTDOWN, RESULT_TIME } from '../src/shared/constants';
+import { DEFAULT_RULES, type BotLevel } from '../src/shared/rules';
 
-export function simulate(humans: number, bots: number, seed: number) {
+export function simulate(humans: number, bots: number, seed: number, difficulty: BotLevel = 'Normal') {
   const rand = Math.random;
   Math.random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
   const roster = Array.from({ length: humans + bots }, (_, i) => ({
@@ -45,7 +46,7 @@ export function simulate(humans: number, bots: number, seed: number) {
       }
     },
     onMatchEnd() { ended=true; },
-  },roster,roofsForPlayers(roster.length));
+  },roster,roofsForPlayers(roster.length),1,{ ...DEFAULT_RULES, difficulty });
   m.startHalf(1);
   const clients=m.players.slice(0,humans).map(p=>({p,brain:new Brain()}));
   const duration=((HALF_TIME+COUNTDOWN)*2+RESULT_TIME)*TICK_RATE;

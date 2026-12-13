@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import './style.css';
 import { Character } from './characters';
-import { CHARACTERS, HALF_TIME, MAX_BOTS, MAX_PLAYERS, TICK_RATE } from '../shared/constants';
+import { CHARACTERS, MAX_BOTS, MAX_PLAYERS, TICK_RATE } from '../shared/constants';
+import { BOT_LEVELS, ROUND_TIMES, halfTime, opposite, type MatchRules } from '../shared/rules';
 import { compareScores, type Half, type LobbyPlayer, type Phase, type Score, type Standing } from '../shared/protocol';
 import { DEFAULT_LOADOUT, ITEM_IDS, ITEMS, isLoadout, type ItemId, type Loadout } from '../shared/items';
 import { icon, sticker, tint } from './stickers';
 import type { Role } from '../shared/sim';
 import { SLOTS, PAD_ACTIONS, PAD_BUTTONS, bindsVersion, connectedPads, keyBindable, keyBinds, keyName, padBinds, padsFor, resetBinds, setBind, type InputSource, type PadAction } from './input';
-import { NINTENDO, capturePad, hintPadId } from './pad';
+import { NINTENDO, START, capturePad, hintPadId } from './pad';
 import { setVolume, sfx, toggleVolume, volumes } from './audio';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] {
@@ -81,7 +82,9 @@ export function loadKit(n: number): Loadout {
 }
 
 export interface TitleHandlers { practice(): void; create(): void; join(code: string): void }
+interface LobbyRoom { code: string; hostId: number; rules: MatchRules }
 export interface LobbyHandlers {
+  rules(rules: MatchRules): void;
   kit(kit: Loadout, seat: number): void;
   rename(name: string, seat: number): void;
   character(delta: number, seat: number): void;
@@ -119,7 +122,7 @@ export interface HudState {
   scores: Standing[];
   id: number;
   threats: number;
-  climbHint: 'grab' | 'hang' | 'bounce' | null;
+  actionHint: string;
   aimSlot: number;
   hop: number;
 }
@@ -129,16 +132,26 @@ const finishTime = (ticks: number) => (ticks / TICK_RATE).toFixed(2) + 's';
 // An active timer should never say 0.0 while the action is still locked.
 const remaining = (s: number) => Math.max(.1, s).toFixed(1);
 const clock = (s: number) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+const settingsButton = `<button class="btn round corner" data-a="settings" aria-label="Settings">
+  ${icon('cog')}${hint('', padKey('View', '−'))}</button>`;
+
+function schedule(rules: MatchRules, away = false): string {
+  const first = away ? opposite(rules.first) : rules.first;
+  const action = (r: Role) => r === 'runner' ? 'Run' : 'Chase';
+  return `${action(first)} ${clock(halfTime(rules, 1))} → ${action(opposite(first))} ${clock(halfTime(rules, 2))}`;
+}
 
 export class UI {
   readonly root = el('div', 'ui');
   private title = el('div', 'screen title');
-  private join = el('div', 'screen overlay');
+  private lastTitleButton = 'practice';
+  private entry = el('div', 'screen overlay');
   private locker = el('div', 'screen overlay');
   private lobby = el('div', 'screen lobby');
   private end = el('div', 'screen overlay');
   private controls = el('div', 'screen sky');
   private settings = el('div', 'screen sky');
+  private rules = el('div', 'screen sky');
   private menu = el('div', 'screen menu');
   private hud = el('div', 'hud');
   private debugEl = el('div', 'debug');
@@ -154,7 +167,7 @@ export class UI {
   private boardKey = '';
 
   constructor() {
-    this.root.append(this.hud, this.title, this.join, this.locker, this.lobby, this.end, this.controls, this.settings, this.menu, this.debugEl);
+    this.root.append(this.hud, this.title, this.entry, this.locker, this.lobby, this.end, this.controls, this.settings, this.rules, this.menu, this.debugEl);
     document.body.appendChild(this.root);
 
     this.hud.append(this.feed, this.board);
@@ -201,46 +214,85 @@ export class UI {
         </div>
         <div class="status"></div>
       </div>
-      <button class="btn round corner" data-a="settings" aria-label="Settings">${icon('cog')}</button>
-      <div class="legend">${hint('<kbd>↑</kbd><kbd>↓</kbd> Choose &nbsp; <kbd>Enter</kbd> Select', padKey('A','B') + ' Select &nbsp; ' + padKey('B','A') + ' Back')}</div>`;
+      ${settingsButton}
+      <div class="legend">${hint('<kbd>↑ ↓ ← →</kbd> Move &nbsp; <kbd>Enter</kbd> Select &nbsp; <kbd>Esc</kbd> Back', 'Stick or D-pad &nbsp; <kbd>A</kbd> Select &nbsp; <kbd>B</kbd> Back')}</div>`;
     this.titleStatus = this.title.querySelector('.status')!;
     this.title.querySelector('[data-a=practice]')!.addEventListener('click', h.practice);
     this.title.querySelector('[data-a=create]')!.addEventListener('click', h.create);
-    this.title.querySelector('[data-a=join]')!.addEventListener('click', () => this.joinCode(h));
+    this.title.querySelector('[data-a=join]')!.addEventListener('click', () =>
+      this.keypad(null, code => h.join(code), () => this.showTitle(h)));
     this.title.querySelector('[data-a=settings]')!.addEventListener('click', () => this.showSettings());
+    for (const b of this.title.querySelectorAll<HTMLButtonElement>('.title-buttons button')) {
+      b.addEventListener('click', () => { this.lastTitleButton = b.dataset.a!; });
+    }
     this.title.classList.add('on');
+    this.title.querySelector<HTMLElement>(`[data-a=${this.lastTitleButton}]`)?.focus({ preventScroll: true });
   }
 
-  private joinCode(h: TitleHandlers): void {
+  /** Room codes and player names share the same controller keyboard. */
+  private keypad(name: string | null, accept: (text: string) => void, back: () => void): void {
     this.hideAll();
-    this.join.classList.add('on');
-    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    this.join.innerHTML = `<div class="panel col">
-      <h2>Join room</h2>
-      <input class="code-in" aria-label="Room code" maxlength="5" autocomplete="off" placeholder="CODE">
-      <div class="letters">${[...alphabet].map(c => `<button data-a="type-${c}">${c}</button>`).join('')}</div>
+    const root = this.entry;
+    root.classList.add('on');
+    const rename = name !== null;
+    const alphabet = rename ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' : 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    root.innerHTML = `<div class="panel col keypad">
+      <h2>${rename ? 'Player name' : 'Join room'}</h2>
+      <input class="${rename ? 'name-entry' : 'code-in'}" aria-label="${rename ? 'Player name' : 'Room code'}"
+        maxlength="${rename ? 16 : 5}" autocomplete="off" placeholder="${rename ? 'Your name' : 'CODE'}">
+      <div class="letters">${[...alphabet].map(c => `<button data-a="type-${c}">${c}</button>`).join('')}
+        ${rename ? '<button data-a="case" aria-label="Change case">Aa</button><button data-a="space" aria-label="Space">␣</button>' : ''}</div>
       <div class="row"><button class="btn small" data-a="back">Back</button>
-        <button class="btn small" data-a="erase">Erase</button><button class="btn pink" data-a="confirm">Join</button></div>
+        ${rename ? '<button class="btn small" data-a="clear">Clear</button>' : ''}
+        <button class="btn small" data-a="erase">Erase</button><button class="btn pink" data-a="confirm">${rename ? 'Save' : 'Join'}</button></div>
       <div class="status"></div></div>`;
-    const field = this.join.querySelector('input')!;
-    this.titleStatus = this.join.querySelector('.status')!;
+    const field = root.querySelector('input')!;
+    field.value = name ?? '';
+    this.titleStatus = root.querySelector('.status')!;
     const submit = () => {
-      const code = field.value.trim().toUpperCase();
-      if (code.length !== 5) { this.setStatus('Enter the five letters or numbers on the invite.'); return; }
-      h.join(code);
+      const text = field.value.trim();
+      if (rename && !text) return this.setStatus('Enter a name to save.');
+      if (!rename && text.length !== 5) return this.setStatus('Enter the five letters or numbers on the invite.');
+      accept(rename ? text : text.toUpperCase());
     };
-    this.join.querySelector('[data-a=confirm]')!.addEventListener('click', submit);
-    this.join.querySelector('[data-a=back]')!.addEventListener('click', () => this.showTitle(h));
-    this.join.querySelector('[data-a=erase]')!.addEventListener('click', () => { field.value = field.value.slice(0, -1); });
-    for (const key of this.join.querySelectorAll<HTMLButtonElement>('.letters button')) {
-      key.onclick = () => { if (field.value.length < 5) field.value += key.textContent; };
+    const on = (a: string, fn: () => void) => root.querySelector(`[data-a=${a}]`)?.addEventListener('click', fn);
+    const keys = root.querySelectorAll<HTMLButtonElement>('[data-a^=type-]');
+    const edit = (value: string) => {
+      field.classList.remove('replace');
+      field.value = value;
+      this.setStatus('');
+    };
+    const type = (c: string) => {
+      const value = field.classList.contains('replace') ? '' : field.value;
+      if (value.length < field.maxLength) edit(value + c);
+    };
+    on('confirm', submit);
+    on('back', back);
+    on('clear', () => edit(''));
+    on('erase', () => edit(Array.from(field.value).slice(0, -1).join('')));
+    on('space', () => type(' '));
+    let lower = false;
+    on('case', () => {
+      lower = !lower;
+      keys.forEach((key, i) => { key.textContent = lower ? alphabet[i].toLowerCase() : alphabet[i]; });
+    });
+    for (const key of keys) {
+      key.onclick = () => type(key.textContent!);
     }
+    field.onfocus = () => field.classList.remove('replace');
+    field.oninput = () => this.setStatus('');
     field.onkeydown = e => {
+      if (e.isComposing) return;
       if (e.key === 'Enter') submit();
-      if (e.key === 'Escape') this.showTitle(h);
+      if (e.key === 'Escape') back();
     };
-    if (!document.documentElement.classList.contains('pad')) field.focus();
-    else this.join.querySelector<HTMLElement>('.letters button')?.focus();
+    if (document.documentElement.classList.contains('pad')) {
+      field.classList.toggle('replace', rename);
+      keys[0].focus();
+    } else {
+      field.focus();
+      field.select();
+    }
   }
 
   setStatus(text: string): void {
@@ -250,29 +302,29 @@ export class UI {
   // ── Settings: Music and Sound volume, over the title or the lobby (the in-match menu has the same rows) ──
   showSettings(): void {
     const from = this.lobby.classList.contains('on') ? this.lobby : this.title;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.a : null;
     this.hideAll();
     const back = () => {
       this.hideAll();
       from.classList.add('on');
       if (from === this.lobby && this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
-      from.querySelector<HTMLElement>('[data-a=settings]')?.focus({ preventScroll: true });
+      from.querySelector<HTMLElement>(previous ? `[data-a="${previous}"]` : '.pink')?.focus({ preventScroll: true });
     };
     const render = () => {
-      const had = document.activeElement instanceof HTMLElement && this.settings.contains(document.activeElement) ? document.activeElement.dataset.a : 'back';
+      const had = document.activeElement instanceof HTMLElement && this.settings.contains(document.activeElement) ? document.activeElement.dataset.a : null;
       this.settings.innerHTML = `
         <div class="panel col">
           <div class="display" style="font-size:48px;color:var(--yellow)">SETTINGS</div>
           ${volumeRows()}
-          <div style="font-weight:600;color:#8a7bb5"><kbd>M</kbd> turns the music off and on anywhere.</div>
+          <div class="volume-tip">Left / right to adjust · ${hint('<kbd>Enter</kbd>', '<kbd>A</kbd>')} to mute or restore</div>
           <button class="btn pink" data-a="back">BACK</button>
         </div>`;
       bindVolume(this.settings);
       this.settings.querySelector('[data-a=back]')!.addEventListener('click', back);
-      this.settings.querySelector<HTMLElement>(`[data-a=${had}]`)?.focus({ preventScroll: true });
+      this.settings.querySelector<HTMLElement>(had ? `[data-a=${had}]` : '[data-slider]')?.focus({ preventScroll: true });
     };
-    this.settings.onkeydown = e => { if (e.code === 'Escape') back(); };
-    render();
     this.settings.classList.add('on');
+    render();
   }
 
   // ── Controls: pick a device and an action, press the key or button for it ──
@@ -294,6 +346,7 @@ export class UI {
         const onKey = (e: KeyboardEvent) => {
           e.preventDefault();
           e.stopImmediatePropagation();
+          if (e.repeat) return;
           if (e.code === 'Escape') listen(null);
           else if (keyBindable(e.code)) { setBind('keys', action, e.code); listen(null); }
         };
@@ -302,7 +355,8 @@ export class UI {
       } else {
         capturePad(i => {
           if (i in PAD_BUTTONS) { setBind(id, action, i); listen(null); }
-          else listen(action); // d-pad, Select, Start: fixed, keep waiting
+          else if (i === START) listen(null);
+          else listen(action); // d-pad and Select stay fixed
         }, pad);
       }
     };
@@ -311,6 +365,10 @@ export class UI {
       const pads = connectedPads();
       if (pad !== null && !pads.some(p => p.index === pad)) pad = null;
       const cur = pads.find(p => p.index === pad);
+      const nintendo = cur && NINTENDO.test(cur.id);
+      const help = !cur ? 'Pick an action, then press a key. Movement, Tab, Esc, M and P are fixed.'
+        : listening ? `Press a button to bind it. Press ${nintendo ? '+' : 'Start'} or Esc to cancel.`
+        : `Pick an action, then press a button on that controller. The stick, D-pad, ${nintendo ? '− and +' : 'View and Start'} are fixed.`;
       const shown = (a: PadAction) => cur ? padBinds(a, cur.id).map(i => padKey(...PAD_BUTTONS[i])).join(' ') || '<kbd>—</kbd>'
         : keyBinds(a).map(k => `<kbd>${esc(keyName(k))}</kbd>`).join(' ') || '<kbd>—</kbd>';
       this.controls.innerHTML = `
@@ -321,28 +379,27 @@ export class UI {
             ${pads.map(p => `<button data-a="dev-${p.index}" class="${p.index === pad ? 'on' : ''}" title="${esc(p.id)}">PAD ${p.index + 1}</button>`).join('')}
           </div>
           <div style="font-weight:600;color:#8a7bb5">${cur ? `${esc(padName(cur.id))}: every controller of this model shares these` : 'Keyboard'}</div>
-          <div class="binds ${cur && NINTENDO.test(cur.id) ? 'nin' : 'xbl'}">${PAD_ACTIONS.map(a => `
+          <div class="binds ${nintendo ? 'nin' : 'xbl'}">${PAD_ACTIONS.map(a => `
             <div>${ACTION_LABEL[a]}</div>
             <button class="btn ${a === listening ? 'listen' : ''}" data-a="bind-${a}">${a === listening ? (cur ? 'PRESS A BUTTON…' : 'PRESS A KEY…') : shown(a)}</button>`).join('')}
           </div>
-          <div style="font-weight:600;color:#8a7bb5">${cur ? 'Pick an action, then press the button for it on that controller. Stick, d-pad, Select and Start stay as they are.'
-            : 'Pick an action, then press the key for it. WASD / arrows, Tab, Esc, M and P stay as they are.'}</div>
-          <div class="row"><button class="btn small" data-a="reset">RESET</button><button class="btn pink" data-a="back">BACK</button></div>
+          <div style="font-weight:600;color:#8a7bb5">${help}</div>
+          <div class="row"><button class="btn small" data-a="reset">RESET</button><button class="btn pink" data-a="back">${listening ? 'CANCEL' : 'BACK'}</button></div>
         </div>`;
       const on = (a: string, fn: () => void) => this.controls.querySelector(`[data-a=${a}]`)?.addEventListener('click', fn);
       on('dev-keys', () => { pad = null; listen(null); });
       for (const p of pads) on(`dev-${p.index}`, () => { pad = p.index; listen(null); });
       for (const a of PAD_ACTIONS) on(`bind-${a}`, () => listen(a === listening ? null : a));
       on('reset', () => { resetBinds(cur ? cur.id : 'keys'); listen(null); });
-      on('back', back);
+      on('back', listening ? () => listen(null) : back);
       this.controls.querySelector<HTMLElement>(`[data-a=${had}]`)?.focus({ preventScroll: true }); // the pad's ring stays put
     };
     const replug = () => listen(null);
     addEventListener('gamepadconnected', replug);
     addEventListener('gamepaddisconnected', replug);
     this.controlsOff = () => { stopKey(); capturePad(null); removeEventListener('gamepadconnected', replug); removeEventListener('gamepaddisconnected', replug); };
-    listen(null);
     this.controls.classList.add('on');
+    listen(null);
   }
 
   /** In a match (Esc / Start): RESUME, DEVICE and CONTROLS (as on the lobby card), MUSIC and SOUND, DROP OUT (split-screen seats), LEAVE MATCH (asks first). */
@@ -353,7 +410,7 @@ export class UI {
       this.menu.innerHTML = `
         <div class="panel col">
           <div class="display" style="font-size:44px;color:var(--yellow)">${seat !== null ? `<span style="color:${SEAT_COLORS[seat]}">P${seat + 1}</span> ` : ''}MENU</div>
-          <button class="btn pink" data-a="back">RESUME</button>
+          <button class="btn pink" data-a="back">${sure ? 'CANCEL' : 'RESUME'}</button>
           <button class="btn ${changing ? 'yellow' : ''}" data-a="device" title="${esc(deviceTitle(device))}">${changing ? 'PRESS A BUTTON OR KEY…' : `DEVICE: ${deviceLabel(device)}`}</button>
           <button class="btn" data-a="controls">CONTROLS</button>
           ${volumeRows()}
@@ -362,7 +419,7 @@ export class UI {
           <div style="font-weight:600;color:#8a7bb5">The match keeps going${seat !== null ? ' for the others' : ''} while this is open.</div>
         </div>`;
       const on = (a: string, fn: () => void) => this.menu.querySelector(`[data-a=${a}]`)?.addEventListener('click', fn);
-      on('back', h.resume);
+      on('back', () => { if (sure) { sure = false; render(); } else h.resume(); });
       on('device', h.changeDevice);
       on('controls', h.controls);
       bindVolume(this.menu);
@@ -370,8 +427,8 @@ export class UI {
       on('quit', () => { if (sure) h.leave(); else { sure = true; render(); } });
       this.menu.querySelector<HTMLElement>(`[data-a=${had}]`)?.focus({ preventScroll: true });
     };
-    render();
     this.menu.classList.add('on');
+    render();
   }
 
   /** The lobby itself is up (not CONTROLS over it): its per-player pad buttons and joining apply. */
@@ -390,13 +447,23 @@ export class UI {
     this.lobby.classList.add('on');
   }
 
+  /** Rebuild from the newest roster, then put the ring back on the launching button. */
+  private returnToLobby(action: string): void {
+    this.hideAll();
+    this.lobby.classList.add('on');
+    if (this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
+    this.lobby.querySelector<HTMLElement>(`[data-a="${action}"]:enabled`)?.focus();
+  }
+
   /** `local`: this screen's players (split-screen seats), seat 1 first. `joining`: + PLAYER is waiting for a device. */
-  updateLobby(roomId: string, players: LobbyPlayer[], local: LocalSeat[], inMatch: boolean, last: Standing[] | undefined, joining: boolean): void {
-    this.lobbyArgs = [roomId, players, local, inMatch, last, joining];
+  updateLobby(room: LobbyRoom, players: LobbyPlayer[], local: LocalSeat[], inMatch: boolean, last: Standing[] | undefined, joining: boolean): void {
+    this.lobbyArgs = [room, players, local, inMatch, last, joining];
     this.setNames(players);
     if (!this.lobby.classList.contains('on') || !this.lobbyHandlers) return;
     const h = this.lobbyHandlers;
     const myId = local[0]?.id ?? -1;
+    const host = myId === room.hostId;
+    const roomId = room.code;
     const me = players.find(p => p.id === myId);
     const seatOf = (id: number) => local.findIndex(l => l.id === id);
     const humans = players.filter(p => !p.bot).sort((a, b) => {
@@ -405,52 +472,58 @@ export class UI {
       return order(a) - order(b);
     });
     const bots = players.length - humans.length;
-    const focus = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.a : null;
+    const focus = document.activeElement instanceof HTMLElement && this.lobby.contains(document.activeElement) ? document.activeElement.dataset.a : null;
+    const away = !bots && players.findIndex(p => p.id === myId) % 2 === 1;
     const card = (p: LobbyPlayer) => {
       const n = seatOf(p.id);
       const arrows = n < 0 ? '' : `<div class="arrows">
         <button aria-label="Previous toy" data-a="${n ? 'prev-' + n : 'prev'}">‹</button>
         <button aria-label="Next toy" data-a="${n ? 'next-' + n : 'next'}">›</button></div>`;
       const name = n < 0 ? `<div class="nm">${esc(p.name)}</div>` :
-        `<input class="name-in" data-n="${n}" aria-label="Player name" maxlength="16" value="${esc(p.name)}"/>`;
+        `<div class="name-box">
+          <button data-a="name-${n}" aria-label="Edit player name" title="Edit name">${icon('pencil')}</button>
+          <input class="name-in" data-n="${n}" aria-label="Player name" maxlength="16" value="${esc(p.name)}"/>
+        </div>`;
       const items = p.kit.map(k => `<i style="${tint(k)}">${sticker(k)}</i>`).join('');
       const controls = n < 0 ? '' : `<div class="dev">
-        <button class="src" data-a="seatdev-${n}" title="${esc(deviceTitle(local[n].device))}">${local[n].changing ? 'Press a key' : deviceLabel(local[n].device)}</button>
-        <button class="gear" data-a="ctl-${n}" aria-label="Controls">${icon('cog')}</button>
-        ${n > 0 ? `<button class="gear" data-a="drop-${n}" aria-label="Drop out">×</button>` : ''}</div>`;
+        <button class="src" data-a="seatdev-${n}" title="${esc(deviceTitle(local[n].device))}">${local[n].changing ? hint('Press a key','Press a button') : deviceLabel(local[n].device)}</button>
+        <button class="seat-button" data-a="ctl-${n}" aria-label="Controls" title="Controls">${icon('gamepad')}</button>
+        ${n > 0 ? `<button class="seat-button" data-a="drop-${n}" aria-label="Drop out">×</button>` : ''}</div>`;
       return `<div class="card ${n >= 0 ? 'me' : ''} ${p.ready ? 'ready' : ''}">
         <div class="tag">${p.ready ? 'Ready!' : n === 0 ? 'You' : n > 0 ? 'P' + (n + 1) : 'Picking'}</div>
         <div class="toy"><img src="${portrait(p.character)}" alt="${CHARACTERS[p.character]}"/>${arrows}</div>
         ${name}${n < 0 ? `<div class="mini-kit">${items}</div>` :
-        `<button class="mini-kit" data-a="kit-${n}">${items}<span class="kit-caption">${n === 0 ? hint('<kbd>L</kbd>',padKey('Y','X')) : ''} Loadout</span></button>`}
+        `<button class="mini-kit" data-a="kit-${n}">${items}<span class="kit-caption">${n === 0 ? hint('',padKey('Y','X')) : ''} Loadout</span></button>`}
         ${controls || `<div class="toy-name">${esc(CHARACTERS[p.character])}</div>`}</div>`;
     };
-    const html = `<div class="room panel">
+    const html = `<div class="room panel" data-players="${humans.length}">
       <div class="room-head">
         <button class="btn small" data-a="leave">${icon('back')} Leave</button>
-        <button class="room-code" data-a="copy" aria-label="Copy invite link"><small>Invite code</small><b>${esc(roomId)}</b>${icon('copy')}</button>
-        <button class="btn round small" data-a="settings" aria-label="Settings">${icon('cog')}</button>
+        ${roomId ? `<button class="room-code" data-a="copy" aria-label="Copy invite link"><small>Invite code</small><b>${esc(roomId)}</b>${icon('copy')}</button>` :
+        `<span class="solo-label">${local.length > 1 ? 'Local play' : 'Solo play'}</span>`}
+        ${host ? `<button class="btn small" data-a="rules">${icon('rules')} Rules ${hint('',padKey('X','Y'))}</button>` :
+          `<span class="host-label">${icon('crown')} ${esc(players.find(p => p.id === room.hostId)?.name ?? 'Host')}</span>`}
       </div>
       <div class="room-mode"><h2>Deathmatch</h2>
-      <div>${bots ? `Chase for ${HALF_TIME}s, then escape for ${HALF_TIME}s.` : `Switch sides after ${HALF_TIME}s.`} Longest run wins!</div></div>
+      <div><b>${schedule(room.rules, away)}</b> · Longest run wins!</div></div>
       <div class="lineup">
         <div class="cards">${humans.map(card).join('')}</div>
         <span class="versus display">VS</span>
         <div class="bots">
           <div class="bot-toy"><img src="${portrait(9)}" alt="Wind-up bot"/></div>
-          <div class="counter"><button data-a="rm" aria-label="Remove bot" ${!bots ? 'disabled' : ''}>−</button>
+          <div class="counter">${host ? `<button data-a="rm" aria-label="Remove bot" ${!bots ? 'disabled' : ''}>−</button>` : ''}
           <strong>${bots}</strong>
-          <button data-a="add" aria-label="Add bot" ${bots >= MAX_BOTS || players.length >= MAX_PLAYERS ? 'disabled' : ''}>+</button></div>
-          <b>${bots === 1 ? 'BOT' : 'BOTS'}</b>
+          ${host ? `<button data-a="add" aria-label="Add bot" ${bots >= MAX_BOTS || players.length >= MAX_PLAYERS ? 'disabled' : ''}>+</button>` : ''}</div>
+          <b>${bots ? room.rules.difficulty + (bots === 1 ? ' bot' : ' bots') : 'No bots'}</b>
         </div>
       </div>
       ${last?.length ? `<div class="last-winner">${icon('crown')} Last match &nbsp; ${esc(last[0].name)} · ${seconds(last[0].best)}</div>` : ''}
       <div class="room-foot">
         <button class="btn small" data-a="addseat" ${local.length >= MAX_SEATS ? 'disabled' : ''}>${joining ? 'Press a key or button' : '+ Local player'}</button>
         <button class="btn pink" data-a="ready" ${players.length < 2 || inMatch ? 'disabled' : ''}>${inMatch ? 'Joining…' : me?.ready ? 'Cancel ready' : players.length < 2 ? 'Add a bot or friend' : humans.length === 1 ? 'Start game' : "I'm ready!"}</button>
-        <div class="ready-count">${humans.filter(p => p.ready).length} / ${humans.length} ready</div>
+        <div class="ready-count">${humans.length === 1 ? hint('<kbd>Esc</kbd> Back', '<kbd>B</kbd> Back') : `${humans.filter(p => p.ready).length} / ${humans.length} ready`}</div>
       </div>
-    </div>`;
+    </div>${settingsButton}`;
     // Mid-edit, rebuild everything around the name input but keep that element attached, so the caret,
     // selection, IME composition and on-screen keyboard survive other players changing the lobby
     const typing = document.activeElement instanceof HTMLInputElement && this.lobby.contains(document.activeElement) ? document.activeElement : null;
@@ -463,13 +536,21 @@ export class UI {
     q('rm')?.addEventListener('click', () => h.removeBot());
     q('leave')?.addEventListener('click', () => h.leave());
     q('settings')?.addEventListener('click', () => this.showSettings());
+    q('rules')?.addEventListener('click', () => this.editRules(room.rules, bots === 0, h));
     const controls = (n: number) => { h.controlsFor(n); this.showControls(local[n]?.device ?? 'keys', () => {
       h.controlsFor(null);
-      this.hideAll();
-      this.lobby.classList.add('on');
-      if (this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
+      this.returnToLobby(`ctl-${n}`);
     }); };
     for (let n = 0; n < local.length; n++) {
+      q(`name-${n}`)?.addEventListener('click', () => {
+        const player = players.find(p => p.id === local[n].id);
+        if (!player) return;
+        const back = () => this.returnToLobby(`name-${n}`);
+        this.keypad(player.name, text => {
+          if (text !== player.name) h.rename(text, n);
+          back();
+        }, back);
+      });
       q(`kit-${n}`)?.addEventListener('click', () => {
         const player = players.find(p => p.id === local[n].id);
         if (player) this.pickKit(n, player.kit, h);
@@ -503,7 +584,11 @@ export class UI {
         status.textContent = 'Share code';
       }
     });
-    if (focus && !typing) this.lobby.querySelector<HTMLElement>(`[data-a="${focus}"]`)?.focus({ preventScroll: true });
+    if (!typing && me) {
+      const previous = focus && this.lobby.querySelector<HTMLElement>(`[data-a="${focus}"]:enabled`);
+      (previous || this.lobby.querySelector<HTMLElement>('[data-a=ready]:enabled')
+        || this.lobby.querySelector<HTMLElement>('[data-a=add]'))?.focus({ preventScroll: true });
+    }
     for (const nameIn of this.lobby.querySelectorAll<HTMLInputElement>('.name-in')) {
       if (nameIn.dataset.bound) continue;
       nameIn.dataset.bound = '1';
@@ -514,8 +599,63 @@ export class UI {
         const name = nameIn.value.trim();
         if (name && name !== nameIn.defaultValue) h.rename(name, n);
       });
-      nameIn.addEventListener('keydown', e => { if (e.key === 'Enter') nameIn.blur(); });
+      nameIn.addEventListener('keydown', e => {
+        if (e.key !== 'Enter' && e.key !== 'Escape') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === 'Escape') nameIn.value = nameIn.defaultValue;
+        this.lobby.querySelector<HTMLElement>(`[data-a=kit-${n}]`)?.focus();
+      });
     }
+  }
+
+  private editRules(current: MatchRules, friendsOnly: boolean, h: LobbyHandlers): void {
+    this.hideAll();
+    const draft = { ...current };
+    const labels = { first: 'Start as', chase: 'Chase time', run: 'Run time', difficulty: 'Bot difficulty' };
+    const keys = (Object.keys(labels) as (keyof MatchRules)[]).filter(k => k !== 'difficulty' || !friendsOnly);
+    const info = friendsOnly ? 'Times are for the host’s side. Friends alternate teams.' : 'Your whole team switches sides together.';
+    const levels = {
+      Easy: 'Long tag warnings and fewer items.',
+      Normal: 'Watch for ambushes at shortcut exits.',
+      Hard: 'Quick dodges and more item combos.',
+    };
+    this.rules.innerHTML = `<div class="panel col rule-panel">
+      <h2>Match rules</h2>
+      <p aria-live="polite"></p>
+      <div class="rule-rows">${keys.map(k => `<button data-a="${k}" data-slider>
+        <span>${labels[k]}</span><i>‹</i><b aria-live="polite"></b><i>›</i></button>`).join('')}</div>
+      <div class="schedule"></div>
+      <div class="row"><button class="btn small" data-a="back">Cancel</button>
+        <button class="btn pink" data-a="save">${icon('check')} Save rules</button></div>
+    </div>`;
+    this.rules.classList.add('on');
+    const button = (k: string) => this.rules.querySelector<HTMLButtonElement>(`[data-a=${k}]`)!;
+    const redraw = () => {
+      button('first').querySelector('b')!.textContent = draft.first === 'runner' ? 'Runner' : 'Chaser';
+      for (const k of ['chase', 'run'] as const) button(k).querySelector('b')!.textContent = clock(draft[k]);
+      if (!friendsOnly) button('difficulty').querySelector('b')!.textContent = draft.difficulty;
+      this.rules.querySelector('p')!.textContent = !friendsOnly && document.activeElement === button('difficulty') ? levels[draft.difficulty] : info;
+      this.rules.querySelector('.schedule')!.textContent = schedule(draft);
+    };
+    const cycle = <T>(values: readonly T[], value: T, d: number) => values[(values.indexOf(value) + d + values.length) % values.length];
+    for (const k of keys) {
+      const step = (d: number) => {
+        if (k === 'first') draft.first = opposite(draft.first);
+        else if (k === 'difficulty') draft.difficulty = cycle(BOT_LEVELS, draft.difficulty, d);
+        else draft[k] = cycle(ROUND_TIMES, draft[k], d);
+        sfx.ui();
+        redraw();
+      };
+      button(k).addEventListener('nudge', e => step((e as CustomEvent<number>).detail));
+      button(k).onclick = e => step(e.target === button(k).querySelector('i') ? -1 : 1);
+    }
+    const back = () => this.returnToLobby('rules');
+    button('back').onclick = back;
+    button('save').onclick = () => { h.rules(draft); back(); };
+    this.rules.querySelector('.rule-panel')!.addEventListener('focusin', redraw);
+    redraw();
+    button('first').focus();
   }
 
   private pickKit(n: number, initial: Loadout, h: LobbyHandlers): void {
@@ -530,14 +670,12 @@ export class UI {
         h.kit(kit, n);
       }
       h.controlsFor(null);
-      this.showLobby(h);
-      if (this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
-      this.lobby.querySelector<HTMLElement>(`[data-a=kit-${n}]`)?.focus();
+      this.returnToLobby(`kit-${n}`);
     };
     root.classList.add('on');
     root.innerHTML = `<div class="panel loadout">
       <div class="kit-head"><button class="btn small" data-a="back">${icon('back')} Back</button>
-        <h2>Runner kit</h2><button class="btn small pink" data-a="save">${hint('<kbd>L</kbd>',padKey('Start','+'))} Done</button></div>
+        <h2>Runner kit</h2><button class="btn small pink" data-a="save">${hint('',padKey('Start','+'))} Done</button></div>
       <div class="kit-body">
         <div class="kit-slots">
           <h3>Pick a slot</h3>
@@ -655,7 +793,7 @@ export class UI {
   }
 
   hideAll(): void {
-    for (const s of [this.title, this.join, this.locker, this.lobby, this.end, this.controls, this.settings, this.menu]) s.classList.remove('on');
+    for (const s of [this.title, this.entry, this.locker, this.lobby, this.end, this.controls, this.settings, this.rules, this.menu]) s.classList.remove('on');
     capturePad(null);
     this.controlsOff?.(); // leaving CONTROLS by any route (BACK, or a match starting under it)
     this.controlsOff = null;
@@ -774,9 +912,7 @@ export class SeatHud {
     const tip = () => {
       if (!s.alive || s.frozen > 0 || s.phase === 'end') return '';
       if (s.aimSlot >= 0) return 'Release to throw';
-      if (s.climbHint === 'hang') return 'Jump sideways to break away';
-      if (s.climbHint === 'grab') return 'Push up to climb';
-      if (s.climbHint === 'bounce') return 'Jump for a big bounce';
+      if (s.actionHint) return s.actionHint;
       if (s.hop > 1) return 'Hop +' + Math.round((s.hop - 1) * 100) + '% speed';
       if (s.phase !== 'start') return '';
       if (tag) return 'Jump again as you land to build speed';
@@ -924,5 +1060,5 @@ const ACTION_LABEL: Record<PadAction, string> = { jump: 'Jump', first: 'Tag / it
 
 /** Keyboard and gamepad versions of a hint; CSS shows the one in use. */
 function hint(keys: string, pad: string): string {
-  return `<span class="kbh">${keys}</span><span class="padh">${pad}</span>`;
+  return (keys ? `<span class="kbh">${keys}</span>` : '') + `<span class="padh">${pad}</span>`;
 }

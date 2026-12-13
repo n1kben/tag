@@ -75,6 +75,7 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
     for (const cd of me.cooldowns) w.u16(cd);
     w.u8(me.aimSlot + 1); w.u8(me.aimTicks);
     w.u8(me.rush); w.u8(me.guard); w.u8(me.impulse);
+    w.u32(me.tick); w.u8(me.doorLock); w.u8(me.wind); w.u8(me.coast);
   }
   w.u8(s.players.length);
   for (const p of s.players) {
@@ -126,6 +127,7 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot {
     m.cooldowns = [r.u16(), r.u16(), r.u16()];
     m.aimSlot = r.u8() - 1; m.aimTicks = r.u8();
     m.rush = r.u8(); m.guard = r.u8(); m.impulse = r.u8();
+    m.tick = r.u32(); m.doorLock = r.u8(); m.wind = r.u8(); m.coast = r.u8();
     me = m as unknown as Snapshot['me'];
   }
   const players: NetPlayer[] = [];
@@ -155,7 +157,8 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot {
 }
 
 // ── Inputs ─────────────────────────────────────────────────────────────────
-export interface WireInput { seq: number; mx: number; mz: number; b: number; v: number }
+export interface WireInput extends Input { seq: number; v: number }
+const MISS = 128; // spare bit in the buttons byte
 
 /**
  * Stick values travel as 1/127 steps. The client predicts with the rounded input too, so the
@@ -175,7 +178,7 @@ export function encodeInputs(list: WireInput[]): Uint8Array {
     w.u32(i.seq);
     w.u8(Math.round(i.mx * 127) & 255);
     w.u8(Math.round(i.mz * 127) & 255);
-    w.u8(i.b);
+    w.u8(i.b | (i.miss ? MISS : 0));
     w.f32(i.v);
   }
   return w.bytes();
@@ -191,7 +194,8 @@ export function decodeInputs(data: ArrayBuffer | ArrayBufferView): WireInput[] {
   for (let n = count; n > 0; n--) {
     const seq = r.u32();
     const mx = ((r.u8() << 24) >> 24) / 127, mz = ((r.u8() << 24) >> 24) / 127;
-    out.push({ seq, mx, mz, b: r.u8(), v: r.f32() });
+    const buttons = r.u8();
+    out.push({ seq, mx, mz, b: buttons & ~MISS, miss: !!(buttons & MISS), v: r.f32() });
   }
   return out;
 }
