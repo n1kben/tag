@@ -1,506 +1,434 @@
-// Boomerang Fu-style food characters built from primitives: soft rounded bodies, big glossy
-// black eyes, mitten hands, stubby feet. Plus the signature "sliced in half" death.
+// Plush couriers, action figures and wind-up chasers. Each rigid part is
+// baked once per toy, then reused by every instance and by the portrait camera.
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mat, addMist } from './world';
+import { COLOR_RUNNER, COLOR_TAGGER } from '../shared/constants';
+import { ITEMS, type ItemId, type Point } from '../shared/items';
+import type { Role } from '../shared/sim';
 import type { GameMap } from '../shared/map';
-import { COLOR_RUNNER, COLOR_TAGGER, type NadeKind } from '../shared/constants';
 
-// Blob shadow and team ring sit on the floor, above its decals (light patches at +0.02, the
-// plaza disc up to +0.045): lifted clear of them and pulled forward in depth so they never
-// z-fight (that's the flickering stripes you'd otherwise see under a character)
-const ON_FLOOR = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 };
-
-interface CharDef {
-  build(body: THREE.Group): void;
-  eyeY: number; // eye height
-  faceZ: number; // eye depth (front surface)
-  eyeGap: number;
-  headY: number; // bandana height
-  headR: number; // bandana radius
-  limb: number; // hand/foot colour
-  inside: number; // revealed when sliced
-  juice: number; // particle colour
-}
-
-const m = (color: number) => mat(color);
-
-function mesh(geo: THREE.BufferGeometry, color: number, x = 0, y = 0, z = 0): THREE.Mesh {
-  const me = new THREE.Mesh(geo, m(color));
-  me.position.set(x, y, z);
-  return me;
-}
-
-function rounded(w: number, h: number, d: number, r: number): THREE.BufferGeometry {
-  return new RoundedBoxGeometry(w, h, d, 3, r);
-}
-
-function wedge(): THREE.BufferGeometry {
-  const s = new THREE.Shape();
-  s.moveTo(-0.4, 0.42);
-  s.lineTo(0.4, 0.42);
-  s.lineTo(0, -0.38);
-  s.closePath();
-  const g = new THREE.ExtrudeGeometry(s, { depth: 0.3, bevelEnabled: true, bevelSize: 0.09, bevelThickness: 0.09, bevelSegments: 4, curveSegments: 4 });
-  g.translate(0, 0, -0.15);
-  return g;
-}
-
-export const CHAR_DEFS: CharDef[] = [
-  { // Milk
-    build: b => {
-      b.add(mesh(rounded(0.62, 0.66, 0.52, 0.1), 0xffffff, 0, 0.47, 0));
-      b.add(mesh(rounded(0.64, 0.2, 0.54, 0.06), 0x6aa6f2, 0, 0.86, 0));
-      const roof = mesh(new THREE.ConeGeometry(0.36, 0.22, 4), 0x6aa6f2, 0, 1.06, 0);
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(1.2, 1, 1);
-      b.add(roof);
-      b.add(mesh(rounded(0.4, 0.14, 0.04, 0.03), 0x9cc6f8, 0, 0.3, 0.26));
-    },
-    eyeY: 0.6, faceZ: 0.27, eyeGap: 0.13, headY: 0.82, headR: 0.36, limb: 0x6aa6f2, inside: 0xf6f8ff, juice: 0xffffff,
-  },
-  { // Melon
-    build: b => {
-      const rind = mesh(wedge(), 0x46a650, 0, 0.5, -0.02);
-      rind.scale.set(1.08, 1.06, 0.9);
-      rind.position.y = 0.48;
-      b.add(rind);
-      const flesh = mesh(wedge(), 0xf0505c, 0, 0.52, 0.02);
-      b.add(flesh);
-      const band = mesh(rounded(0.92, 0.07, 0.5, 0.03), 0xc3ec8f, 0, 0.98, 0);
-      b.add(band);
-      for (const [x, y] of [[-0.18, 0.75], [0.17, 0.78], [0, 0.4], [-0.1, 0.55], [0.12, 0.53]]) {
-        const seed = mesh(new THREE.SphereGeometry(0.03, 6, 4), 0x2b2236, x, y, 0.25);
-        seed.scale.set(0.7, 1.2, 0.5);
-        b.add(seed);
-      }
-    },
-    eyeY: 0.66, faceZ: 0.26, eyeGap: 0.14, headY: 0.95, headR: 0.47, limb: 0x46a650, inside: 0xff7a85, juice: 0xf0505c,
-  },
-  { // Carrot
-    build: b => {
-      const cone = mesh(new THREE.ConeGeometry(0.34, 0.8, 18), 0xf58a38, 0, 0.5, 0);
-      cone.rotation.x = Math.PI;
-      b.add(cone);
-      b.add(mesh(new THREE.SphereGeometry(0.34, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), 0xf58a38, 0, 0.9, 0));
-      for (let i = 0; i < 3; i++) {
-        const leaf = mesh(new THREE.ConeGeometry(0.07, 0.36, 6), 0x5cc35a, (i - 1) * 0.1, 1.28, 0);
-        leaf.rotation.z = (i - 1) * 0.5;
-        b.add(leaf);
-      }
-      for (const y of [0.55, 0.38]) b.add(mesh(rounded(0.3, 0.025, 0.02, 0.01), 0xd86e25, 0.05, y, 0.25));
-    },
-    eyeY: 0.78, faceZ: 0.3, eyeGap: 0.13, headY: 1.08, headR: 0.3, limb: 0xd86e25, inside: 0xffb36b, juice: 0xf58a38,
-  },
-  { // Eggplant
-    build: b => {
-      const body = mesh(new THREE.SphereGeometry(0.4, 22, 16), 0x7d4fb8, 0, 0.5, 0);
-      body.scale.set(0.95, 1.15, 0.9);
-      b.add(body);
-      const cap = mesh(new THREE.ConeGeometry(0.3, 0.22, 7), 0x5cb04a, 0, 0.98, 0);
-      cap.rotation.x = Math.PI;
-      b.add(cap);
-      b.add(mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.2, 6), 0x5cb04a, 0, 1.12, 0));
-    },
-    eyeY: 0.66, faceZ: 0.34, eyeGap: 0.14, headY: 0.92, headR: 0.33, limb: 0x5f3a94, inside: 0xeee6c6, juice: 0x9c72d6,
-  },
-  { // Banana
-    build: b => {
-      const body = mesh(new THREE.CapsuleGeometry(0.27, 0.5, 8, 16), 0xffd84a, 0, 0.56, 0);
-      body.rotation.z = 0.12;
-      b.add(body);
-      const tip = mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.14, 8), 0x6e5232, 0.07, 1.14, 0);
-      tip.rotation.z = 0.12;
-      b.add(tip);
-      b.add(mesh(new THREE.SphereGeometry(0.05, 8, 6), 0x6e5232, -0.04, 0.17, 0.12));
-    },
-    eyeY: 0.72, faceZ: 0.26, eyeGap: 0.13, headY: 0.98, headR: 0.27, limb: 0xe5b52c, inside: 0xfff2c4, juice: 0xffe27a,
-  },
-  { // Donut
-    build: b => {
-      b.add(mesh(new THREE.TorusGeometry(0.3, 0.17, 14, 28), 0xe8b06a, 0, 0.5, 0));
-      const icing = mesh(new THREE.TorusGeometry(0.3, 0.18, 14, 28, Math.PI * 1.15), 0xff7eb6, 0, 0.5, 0.01);
-      icing.rotation.z = -0.07 * Math.PI;
-      b.add(icing);
-      const sprinkles = [0xffffff, 0x6fd6ff, 0xffe347, 0x8a6bf0];
-      for (let i = 0; i < 8; i++) {
-        const a = 0.15 + (i / 8) * Math.PI * 0.95;
-        const sp = mesh(rounded(0.07, 0.025, 0.025, 0.01), sprinkles[i % 4], Math.cos(a) * 0.3, 0.5 + Math.sin(a) * 0.3, 0.17);
-        sp.rotation.z = i * 1.3;
-        b.add(sp);
-      }
-    },
-    eyeY: 0.8, faceZ: 0.17, eyeGap: 0.13, headY: 0.98, headR: 0.2, limb: 0xd9984f, inside: 0xf7d9a8, juice: 0xff7eb6,
-  },
-  { // Avocado
-    build: b => {
-      const skin = mesh(new THREE.SphereGeometry(0.4, 22, 16), 0x4f9a3a, 0, 0.5, 0);
-      skin.scale.set(0.92, 1.18, 0.86);
-      b.add(skin);
-      const face = mesh(new THREE.SphereGeometry(0.34, 22, 16), 0xd8ec92, 0, 0.48, 0.07);
-      face.scale.set(0.92, 1.14, 0.8);
-      b.add(face);
-      b.add(mesh(new THREE.SphereGeometry(0.13, 16, 12), 0x8a5a35, 0, 0.36, 0.3));
-    },
-    eyeY: 0.68, faceZ: 0.33, eyeGap: 0.13, headY: 0.95, headR: 0.31, limb: 0x3e7e2e, inside: 0xd8ec92, juice: 0xb7d96a,
-  },
-  { // Sushi
-    build: b => {
-      b.add(mesh(new THREE.CylinderGeometry(0.33, 0.35, 0.5, 24), 0xfafafa, 0, 0.38, 0));
-      b.add(mesh(new THREE.CylinderGeometry(0.345, 0.36, 0.2, 24), 0x2e3448, 0, 0.26, 0));
-      const fish = mesh(rounded(0.62, 0.2, 0.62, 0.09), 0xff8a6a, 0, 0.72, 0);
-      b.add(fish);
-      for (const x of [-0.15, 0.05, 0.22]) b.add(mesh(rounded(0.04, 0.03, 0.6, 0.01), 0xffc2ac, x, 0.83, 0));
-    },
-    eyeY: 0.5, faceZ: 0.34, eyeGap: 0.13, headY: 0.8, headR: 0.34, limb: 0x2e3448, inside: 0xfafafa, juice: 0xff8a6a,
-  },
-  { // Coffee
-    build: b => {
-      b.add(mesh(new THREE.CylinderGeometry(0.32, 0.29, 0.62, 24), 0xfdfbf6, 0, 0.42, 0));
-      b.add(mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.04, 24), 0x7a4a2e, 0, 0.72, 0));
-      const handle = mesh(new THREE.TorusGeometry(0.13, 0.04, 8, 16), 0xfdfbf6, 0.33, 0.45, 0);
-      b.add(handle);
-      b.add(mesh(rounded(0.62, 0.08, 0.02, 0.02), 0xc9a27c, 0, 0.6, 0.31));
-    },
-    eyeY: 0.45, faceZ: 0.32, eyeGap: 0.13, headY: 0.74, headR: 0.33, limb: 0xc9a27c, inside: 0x7a4a2e, juice: 0x7a4a2e,
-  },
-  { // Popsicle
-    build: b => {
-      b.add(mesh(rounded(0.54, 0.78, 0.34, 0.2), 0x4fd6c8, 0, 0.6, 0));
-      b.add(mesh(rounded(0.55, 0.16, 0.35, 0.07), 0xff7eb6, 0, 0.92, 0));
-      b.add(mesh(rounded(0.09, 0.28, 0.05, 0.02), 0xe8c08a, 0, 0.12, 0));
-    },
-    eyeY: 0.62, faceZ: 0.18, eyeGap: 0.13, headY: 0.95, headR: 0.31, limb: 0x38b4a8, inside: 0xb9f3ec, juice: 0x4fd6c8,
-  },
+const plum = 0x321f40, white = 0xfff8ea, gold = 0xffc332, navy = 0x283680, pink = 0xff8590;
+const palettes = [
+  [0xffe6d9, 0xffb5ba, 0xffe4d7], // rabbit
+  [0xb7a3a2, 0x4c364e, 0x50344b], // raccoon
+  [0xc1d4ed, 0x6a79ad, 0x38456f], // tin robot
+  [0x423776, 0x231e50, 0x312859], // ninja
+  [0xffac43, 0xe15d25, 0xffebca], // tabby
+  [0xfffaf0, 0x342845, 0x433456], // panda
+  [0xffc456, 0x8c4a26, 0xc36a36], // bear
+  [0xf8754a, 0x852d44, 0x702c3d], // fox
 ];
+const sphere = new THREE.SphereGeometry(1, 16, 10);
+const ringGeo = new THREE.RingGeometry(0.52, 0.6, 40);
+const shadowGeo = new THREE.CircleGeometry(0.66, 32);
+const plastic = new THREE.MeshLambertMaterial({ vertexColors: true });
+addMist(plastic, true);
+const cache = new Map<number, Model>();
+const ON_FLOOR = { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 };
+const ringMats = [COLOR_RUNNER, COLOR_TAGGER].map(color => new THREE.MeshBasicMaterial({ color, ...ON_FLOOR }));
+const blobMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, ...ON_FLOOR,
+  vertexShader: `varying vec2 point;
+    void main() {
+      point = uv - .5;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.);
+    }`,
+  fragmentShader: `varying vec2 point;
+    void main() {
+      float d = dot(point,point);
+      gl_FragColor = vec4(.076, .019, .108, .42 * (1. - smoothstep(.032, .245, d)));
+      #include <colorspace_fragment>
+    }`,
+});
+// Draw just the occluded part in team ink when a tall toy covers a player.
+const behind = [COLOR_RUNNER, COLOR_TAGGER].map(color => new THREE.MeshBasicMaterial({
+  color, transparent: true, opacity: .8, depthWrite: false, depthFunc: THREE.GreaterDepth, ...ON_FLOOR,
+}));
+const bubbleMat = new THREE.MeshBasicMaterial({ color: 0x60ffe3, transparent: true, opacity: 0.26, depthWrite: false });
+const chillMat = new THREE.MeshLambertMaterial({ color: 0x92e4ff, transparent: true, opacity: .63, emissive: 0x286aaf });
+const iceGeo = new RoundedBoxGeometry(1.48, 1.8, 1.48, 3, .17);
+// Frosted bevels, clear faces. Keep the chaser's shape and team readable
+// through the ice even when several players freeze on the same landing.
+const iceMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false,
+  vertexShader: `varying vec3 localPos;
+    void main() {
+      localPos = position / vec3(.74, .9, .74);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.);
+    }`,
+  fragmentShader: `varying vec3 localPos;
+    void main() {
+      vec3 a = abs(localPos);
+      float edge = max(min(a.x, a.y), min(max(a.x, a.y), a.z));
+      float bevel = smoothstep(.72, .94, edge);
+      float shine = dot(localPos, vec3(.78, -.57, .41));
+      float stripe = 1. - smoothstep(.085, .12, abs(shine + .56));
+      stripe += 1. - smoothstep(.01, .04, abs(shine + .34));
+      float frost = max(bevel, stripe * .58);
+      vec3 frostColor = mix(vec3(.015, .27, .92), vec3(.05, .86, 1.), localPos.y * .5 + .5);
+      gl_FragColor = vec4(mix(frostColor, vec3(.92, 1., 1.), frost), .32 + .65 * frost);
+      #include <colorspace_fragment>
+    }`,
+});
+const starGeo = new THREE.OctahedronGeometry(.105);
 
-// ── A character instance ──────────────────────────────────────────────────
+class Part {
+  pieces: THREE.BufferGeometry[] = [];
 
-export interface AnimState {
+  add(geo: THREE.BufferGeometry, color: number, x: number, y: number, z: number, rz = 0, rx = 0): void {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    g.rotateZ(rz).rotateX(rx).translate(x, y, z);
+    const colors = new Float32Array(g.attributes.position.count * 3);
+    const c = new THREE.Color(color);
+    for (let i = 0; i < colors.length; i += 3) c.toArray(colors, i);
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    g.deleteAttribute('uv');
+    g.clearGroups();
+    this.pieces.push(g);
+  }
+
+  oval(color: number, x: number, y: number, z: number, w: number, h: number, d: number, rz = 0, rx = 0): void {
+    this.add(new THREE.SphereGeometry(1, 14, 9).scale(w, h, d), color, x, y, z, rz, rx);
+  }
+
+  box(color: number, x: number, y: number, z: number, w: number, h: number, d: number, r: number, rz = 0, rx = 0): void {
+    this.add(new RoundedBoxGeometry(w, h, d, 2, r), color, x, y, z, rz, rx);
+  }
+
+  finish(): THREE.BufferGeometry {
+    return mergeGeometries(this.pieces)!;
+  }
+}
+
+interface Model {
+  head: THREE.BufferGeometry;
+  torso: THREE.BufferGeometry;
+  eyes: THREE.BufferGeometry;
+  tail?: THREE.BufferGeometry;
+  limb: number;
+  juice: number;
+}
+
+function model(id: number): Model {
+  const cached = cache.get(id);
+  if (cached) return cached;
+  const robot = id === 2 || id > 7;
+  const [coat, accent, limb] = palettes[id] ?? [id === 8 ? 0x42dbc9 : 0xf95050, 0x47385f, 0x443353];
+  const head = new Part(), torso = new Part(), eyes = new Part(), tail = new Part();
+  if (robot) {
+    head.box(coat, 0, 0, 0, 1.03, .76, .78, .18);
+    head.box(accent, 0, 0, .34, .94, .64, .16, .08);
+    head.box(0x261d39, 0, 0, .4, .83, .51, .12, .06);
+    head.box(accent, 0, .46, 0, .06, .23, .06, .02);
+    head.oval(id === 9 ? gold : 0xff4458, 0, .59, 0, .104, .104, .104);
+    for (const s of [-1, 1]) {
+      head.box(accent, s * .54, 0, 0, .12, .33, .3, .06);
+      eyes.oval(id === 9 ? gold : 0xfff7a5, s * .19, 0, .468, id === 9 ? .118 : .072, id === 9 ? .047 : .09, .022, id === 9 ? s * .44 : 0);
+    }
+    head.box(0xffcc79, 0, -.125, .469, .109, .032, .023, .01);
+    // Keep the bots recognizable when they are running away from the camera.
+    head.box(accent, 0, -.018, -.395, .703, .413, .047, .02);
+    for (let i=-1; i<=1; i++) head.box(0x261d39, 0, i*.101, -.419, .441, .049, .029, .012);
+    head.box(white, -.236, .22, .45, .184, .033, .018, .008);
+    torso.box(coat, 0, .39, 0, .66, .52, .55, .11);
+    torso.box(accent, 0, .38, .268, .45, .2, .06, .03);
+    for (let i = 0; i < 3; i++) torso.oval([0x4aeacd, gold, 0xff5d60][i], (i-1)*.139, .38, .305, .05, .05, .025);
+  } else {
+    head.box(coat, 0, 0, 0, 1.02, .8, .83, .345);
+    torso.oval(coat, 0, .395, 0, .35, .338, .3);
+    if (id === 3) {
+      head.box(0xffcf83, 0, .008, .35, .83, .35, .19, .095);
+      head.box(0xfa425b, 0, .19, 0, 1.015, .125, .85, .061);
+      head.box(0xfe5162, .58, .22, -.26, .51, .12, .15, .06, .4);
+      head.box(0xbc2a54, .58, .12, -.34, .45, .12, .13, .055, -.18);
+    } else {
+      torso.oval(white, 0, .385, .16, .27, .285, .175);
+      head.oval(white, 0, -.086, .34, .39, .219, .103);
+      head.oval(plum, 0, -.035, .46, .06, .04, .035);
+      head.oval(0x652847, 0, -.154, .438, .092, .072, .023);
+      head.oval(0xff6377, 0, -.185, .456, .06, .033, .013);
+    }
+    for (const s of [-1, 1]) {
+      if (id === 0) {
+        head.oval(coat, s * .3, .55, -.085, .135, .397, .13, -s * .32, -.3);
+        head.oval(pink, s * .31, .56, .006, .074, .30, .055, -s * .32, -.3);
+      } else if (id === 6 || id === 5) {
+        head.oval(id === 5 ? accent : coat, s * .36, .32, -.035, .207, .19, .137);
+        head.oval(id === 5 ? plum : accent, s * .36, .32, .045, .12, .113, .09);
+      } else if (id !== 3) {
+        head.add(new THREE.ConeGeometry(.218, .4, 8), coat, s*.33, .36, 0, -s*.28);
+        head.add(new THREE.ConeGeometry(.138, .27, 8), id === 1 ? accent : pink, s*.33, .38, .073, -s*.28);
+      }
+      if (id === 1 || id === 5) {
+        head.oval(accent, s * .23, .015, .366, .205, .146, .085, id === 1 ? s * .39 : -s * .44);
+      }
+      if (id === 4) head.box(accent, s*.36, 0, .335, .18, .046, .08, .02, -s*.26);
+      if (id !== 3) head.oval(pink, s*.32, -.113, .396, .076, .042, .021);
+      const ez = id === 1 || id === 5 || id === 3 ? .456 : .424;
+      eyes.oval(id === 1 ? white : 0x221a34, s * .18, 0, ez, .061, .082, .04, id === 3 ? -s*.18 : 0);
+      eyes.oval(id === 1 ? plum : white, s*.18-.014, .026, ez+.035, .023, .026, .009);
+    }
+    if (id === 0) {
+      head.oval(navy, .02, .37, .1, .34, .17, .32, -.13);
+      head.oval(0x343b96, .025, .32, .35, .32, .056, .22, -.13);
+      head.box(white, .035, .426, .415, .213, .121, .034, .012, -.13);
+      for (const s of [-1, 1]) head.box(navy, .034 + s*.048, .43, .438, .123, .019, .01, .003, s*.51-.13);
+      torso.box(0x994629, .235, .35, .26, .35, .26, .18, .05, .15);
+      torso.box(white, .235, .35, .36, .2, .12, .02, .01, .15);
+      for (const s of [-1, 1]) torso.box(0x994629, .23 + s*.048, .36, .373, .115, .016, .01, .003, s*.51+.15);
+      torso.box(0xba6836, .153, .38, -.272, .459, .344, .144, .064, -.17);
+      torso.box(0xf6a655, .146, .461, -.34, .462, .147, .058, .027, -.17);
+      torso.box(gold, .14, .391, -.374, .102, .092, .035, .015, -.17);
+    }
+    if (id === 4) for (let i = -1; i < 2; i++) head.oval(accent, i*.12, .32, .24, .047, .098, .12, i*.21);
+    if (id === 1 || id === 4 || id === 7) {
+      for (let i = 0; i < 5; i++) tail.oval(i % 2 ? coat : id === 7 ? white : accent, .04*i, .044*i, -.15*i, .149, .155, .136);
+    }
+  }
+  if (id === 1 || robot) {
+    torso.box(gold, 0, .73, -.47, .061, .08, .48, .023);
+    for (const s of [-1, 1]) torso.add(new THREE.TorusGeometry(.098, .043, 6, 14), gold, s*.1, .76, -.7, 0, -.85);
+  }
+  const toy = { head: head.finish(), torso: torso.finish(), eyes: eyes.finish(),
+    tail: tail.pieces.length ? tail.finish() : undefined, limb, juice: coat };
+  cache.set(id, toy);
+  return toy;
+}
+
+interface Pose {
   speed: number;
   vy: number;
   grounded: boolean;
   lunge: number;
-  aiming: number; // 0..1 grenade charge
+  aiming: number;
   frozen: boolean;
   chilled: boolean;
-  ground?: number; // world y of the surface below (for the blob shadow); defaults to the feet
-  stunned?: boolean; // stomped: stars spin round the head
+  stunned?: boolean;
+  ground?: number;
+  climbing?: boolean;
+  protected?: boolean;
+  rushing?: boolean;
+  winding?: boolean;
 }
 
-const NADE_COLORS: Record<NadeKind, number> = { flash: 0xfff2a8, frost: 0x8fe3ff };
+const collarGeo = new THREE.TorusGeometry(.343, .082, 6, 20).rotateX(Math.PI / 2);
+const ribbonGeo = new RoundedBoxGeometry(.21, .075, .62, 1, .035).translate(0, 0, -.3);
+const warningGeo = new THREE.ConeGeometry(.29, .57, 3).rotateX(Math.PI / 2);
+const warningMat = new THREE.MeshBasicMaterial({ color: 0xffec6c });
+const whiteMat = new THREE.MeshBasicMaterial({ color: white });
+const trailGeo = new THREE.ConeGeometry(.085, 1.4, 6).rotateX(-Math.PI / 2);
+const snowGeo = new THREE.RingGeometry(.69, .77, 12).rotateX(-Math.PI / 2);
 
 export class Character {
-  readonly root = new THREE.Group(); // positioned at feet, rotated to facing
-  readonly body = new THREE.Group(); // squash/stretch pivot
-  readonly def: CharDef;
-  private visual = new THREE.Group(); // food body only (used for the slice)
-  private eyes = new THREE.Group();
-  private handL: THREE.Mesh;
-  private handR: THREE.Mesh;
-  private footL: THREE.Mesh;
-  private footR: THREE.Mesh;
-  private knife = new THREE.Group();
-  private bandana = new THREE.Group();
-  private nade: THREE.Mesh;
-  private ring: THREE.Mesh;
-  private shadow = new THREE.Group(); // blob shadow + team ring, pinned to the surface below
-  private ice: THREE.Mesh;
-  private stars = new THREE.Group();
-  private phase = 0;
+  readonly root = new THREE.Group();
+  private figure = new THREE.Group();
+  private head: THREE.Mesh;
+  private body: THREE.Mesh;
+  private eyes: THREE.Mesh;
+  private outline: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+  private tail?: THREE.Mesh;
+  private paws: THREE.Mesh[] = [];
+  private collar = new THREE.Mesh(collarGeo, mat(COLOR_RUNNER));
+  private ribbon = new THREE.Mesh(ribbonGeo, mat(COLOR_RUNNER));
+  private blob = new THREE.Mesh(shadowGeo, blobMat);
+  private ring = new THREE.Mesh(ringGeo, ringMats[0]);
+  private warning = new THREE.Mesh(warningGeo, warningMat);
+  private item = new THREE.Mesh(sphere, mat(white));
+  private ice = new THREE.Mesh(iceGeo, iceMat);
+  private bubble = new THREE.Mesh(sphere, bubbleMat);
+  private chill = new THREE.Mesh(snowGeo, chillMat);
+  private sparks = new THREE.Group();
+  private trails = new THREE.Group();
+  private ringVisible = true;
+  private role: Role = 'runner';
+  private time = Math.random() * 4;
+  private walk = 0;
   private squash = 0;
-  private blinkT = 2 + Math.random() * 3;
-  private wasGrounded = true;
-  private t = 0;
+  private held: ItemId | null = null;
+  def: Model;
 
-  constructor(readonly character: number) {
-    this.def = CHAR_DEFS[character % CHAR_DEFS.length];
-    const d = this.def;
-    d.build(this.visual);
-    this.body.add(this.visual);
-
-    for (const s of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.1, 16, 12), m(0x1d1a2b));
-      eye.scale.set(1, 1.15, 0.55);
-      eye.position.set(s * d.eyeGap / 2 + s * 0.02, d.eyeY, d.faceZ);
-      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.034, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      glint.position.set(0.035, 0.04, 0.07);
-      eye.add(glint);
-      this.eyes.add(eye);
+  constructor(character: number, readonly bot = false) {
+    this.def = model(bot ? 8 : character);
+    this.body = new THREE.Mesh(this.def.torso, plastic);
+    this.head = new THREE.Mesh(this.def.head, plastic);
+    this.eyes = new THREE.Mesh(this.def.eyes, plastic);
+    this.eyes.position.y = .022;
+    this.head.add(this.eyes);
+    this.outline = new THREE.Mesh(this.def.head, behind[0]);
+    this.outline.visible = false;
+    this.head.add(this.outline);
+    this.figure.add(this.body, this.head, this.collar, this.ribbon, this.item);
+    if (this.def.tail) {
+      this.tail = new THREE.Mesh(this.def.tail, plastic);
+      this.tail.position.set(0, .34, -.22);
+      this.figure.add(this.tail);
     }
-    this.body.add(this.eyes);
-
-    this.handL = mesh(new THREE.SphereGeometry(0.1, 12, 10), d.limb);
-    this.handR = mesh(new THREE.SphereGeometry(0.1, 12, 10), d.limb);
-    this.footL = mesh(new THREE.SphereGeometry(0.11, 12, 8), d.limb);
-    this.footR = mesh(new THREE.SphereGeometry(0.11, 12, 8), d.limb);
-    for (const f of [this.footL, this.footR]) f.scale.set(1, 0.6, 1.35);
-    this.root.add(this.body, this.footL, this.footR);
-    this.body.add(this.handL, this.handR);
-
-    // Tagger gear: kitchen knife, red bandana
-    const blade = mesh(rounded(0.05, 0.08, 0.34, 0.02), 0xe9edf7, 0, 0, 0.2);
-    const handle = mesh(rounded(0.06, 0.07, 0.14, 0.02), 0x6e4a3a, 0, 0, 0.0);
-    this.knife.add(blade, handle);
-    this.handR.add(this.knife);
-    const band = mesh(new THREE.TorusGeometry(d.headR + 0.02, 0.045, 8, 28), 0xe5484d, 0, d.headY - 0.05, 0);
-    band.rotation.x = Math.PI / 2;
-    const tail1 = mesh(rounded(0.07, 0.04, 0.26, 0.02), 0xe5484d, 0.06, d.headY - 0.1, -d.headR - 0.12);
-    tail1.rotation.set(0.6, 0.35, 0);
-    const tail2 = mesh(rounded(0.07, 0.04, 0.22, 0.02), 0xe5484d, -0.06, d.headY - 0.12, -d.headR - 0.1);
-    tail2.rotation.set(0.7, -0.35, 0);
-    this.bandana.add(band, tail1, tail2);
-    this.body.add(this.bandana);
-
-    this.nade = mesh(new THREE.SphereGeometry(0.12, 12, 10), 0xffffff);
-    this.handR.add(this.nade);
-
-    // Team ring on the floor
-    this.ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.4, 0.46, 32),
-      new THREE.MeshBasicMaterial({ color: COLOR_RUNNER, transparent: true, opacity: 0.5, depthWrite: false, ...ON_FLOOR }),
-    );
-    this.ring.rotation.x = -Math.PI / 2;
-    this.ring.position.y = 0.07;
-    this.ring.renderOrder = 2;
-    // Soft blob straight below you: shows exactly where a jump will land, like platformer drop shadows
-    const blob = new THREE.Mesh(
-      new THREE.CircleGeometry(0.42, 24),
-      new THREE.MeshBasicMaterial({ color: 0x3b2a5c, transparent: true, opacity: 0.28, depthWrite: false, ...ON_FLOOR }),
-    );
-    blob.rotation.x = -Math.PI / 2;
-    blob.position.y = 0.06;
-    blob.renderOrder = 1;
-    this.shadow.add(blob, this.ring);
-    this.root.add(this.shadow);
-
-    const iceMat = new THREE.MeshLambertMaterial({ color: 0xbfeaff, transparent: true, opacity: 0.55, emissive: 0x335577 });
-    addMist(iceMat);
-    this.ice = new THREE.Mesh(rounded(0.95, 1.25, 0.95, 0.18), iceMat);
-    this.ice.position.y = 0.6;
-    // Dizzy stars for a stomped player
+    for (let i = 0; i < 4; i++) {
+      const paw = new THREE.Mesh(sphere, mat(this.def.limb));
+      this.paws.push(paw);
+      this.figure.add(paw);
+    }
     for (let i = 0; i < 3; i++) {
-      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.09), new THREE.MeshBasicMaterial({ color: 0xffd23f }));
-      star.scale.set(1, 0.5, 1);
-      this.stars.add(star);
+      const a = i * Math.PI * 2 / 3;
+      const spark = new THREE.Mesh(starGeo, i === 1 ? whiteMat : warningMat);
+      spark.position.set(.56*Math.cos(a), i * .05, .56*Math.sin(a));
+      this.sparks.add(spark);
+      const streak = new THREE.Mesh(trailGeo, whiteMat);
+      streak.position.set((i - 1) * .32, .36 + (i % 2)*.32, -.9 - i*.15);
+      this.trails.add(streak);
     }
-    this.stars.position.y = d.headY + 0.35;
-    this.stars.visible = false;
-    this.body.add(this.stars);
-    this.root.add(this.ice);
-
-    this.setRole('runner');
+    this.item.visible = false;
+    this.item.scale.setScalar(.207);
+    this.blob.rotation.x = this.ring.rotation.x = -Math.PI / 2;
+    this.ice.position.y = .9;
+    this.bubble.position.y = .73;
+    this.sparks.position.y = 1.61;
+    this.collar.position.y = .596;
+    this.ribbon.position.set(-.21, .61, -.25);
+    this.root.add(this.blob, this.ring, this.figure, this.warning, this.ice, this.bubble, this.sparks, this.chill, this.trails);
   }
 
-  setRole(role: 'runner' | 'tagger'): void {
-    const tagger = role === 'tagger';
-    this.knife.visible = tagger;
-    this.bandana.visible = tagger;
-    (this.ring.material as THREE.MeshBasicMaterial).color.setHex(tagger ? COLOR_TAGGER : COLOR_RUNNER);
-  }
-
-  setNade(kind: NadeKind | null): void {
-    this.nade.visible = kind !== null;
-    if (kind) this.nade.material = mat(NADE_COLORS[kind]);
-  }
-
-  setRingVisible(v: boolean): void {
-    this.ring.visible = v;
-  }
-
-  /** Called when landing so the squash can kick in even if we never saw grounded=false. */
-  land(impact: number): void {
-    this.squash = Math.min(1, impact / 10);
-  }
-
-  update(dt: number, a: AnimState): void {
-    this.t += dt;
-    const d = this.def;
-
-    if (a.grounded && !this.wasGrounded) this.land(Math.max(4, -a.vy));
-    this.wasGrounded = a.grounded;
-
-    // Waddle: phase advances with speed; bob, foot steps and hand swing all hang off it
-    const moving = a.speed > 0.4 && a.grounded && !a.frozen;
-    this.phase += dt * (moving ? 6 + a.speed * 1.4 : 0);
-    const s = Math.sin(this.phase);
-    const bob = moving ? Math.abs(s) * 0.07 : Math.sin(this.t * 2.5) * 0.008;
-
-    // Squash on landing, stretch while rising/falling
-    this.squash = Math.max(0, this.squash - dt * 5);
-    const air = a.grounded ? 0 : THREE.MathUtils.clamp(Math.abs(a.vy) * 0.025, 0, 0.18);
-    const sq = this.squash * 0.28 - air;
-    const lungeK = a.lunge > 0 ? 1 : 0;
-    this.body.scale.set(1 + sq * 0.6, 1 - sq + lungeK * 0.06, 1 + sq * 0.6 + lungeK * 0.1);
-    this.body.position.y = bob + (a.grounded ? 0 : 0.04);
-    this.body.rotation.x = Math.min(0.25, a.speed * 0.025) + lungeK * 0.25;
-    this.body.rotation.z = moving ? s * 0.06 : 0;
-
-    // Feet
-    const step = moving ? 0.13 : 0;
-    this.footL.position.set(-0.16, 0.06 + (moving ? Math.max(0, s) * 0.08 : 0), step * s + 0.03);
-    this.footR.position.set(0.16, 0.06 + (moving ? Math.max(0, -s) * 0.08 : 0), -step * s + 0.03);
-    if (!a.grounded) { this.footL.position.y = 0.0; this.footR.position.y = 0.0; }
-
-    // Hands: swing while walking, thrust while stabbing, wind up while aiming a grenade
-    const handY = d.eyeY - 0.22;
-    this.handL.position.set(-0.42, handY + (moving ? -s * 0.03 : 0), moving ? -s * 0.14 : 0.04);
-    this.handR.position.set(0.42, handY + (moving ? s * 0.03 : 0), moving ? s * 0.14 : 0.04);
-    if (a.lunge > 0) {
-      this.handR.position.set(0.22, handY + 0.05, 0.55);
-    } else if (a.aiming > 0) {
-      this.handR.position.set(0.36, handY + 0.32 + a.aiming * 0.1, -0.25 - a.aiming * 0.15);
+  setRole(role: Role): void {
+    if (role === this.role) return;
+    this.role = role;
+    const tag = role === 'tagger';
+    if (this.bot) {
+      this.def = model(tag ? 9 : 8);
+      this.head.geometry = this.def.head;
+      this.eyes.geometry = this.def.eyes;
+      this.body.geometry = this.def.torso;
     }
-    this.knife.rotation.x = a.lunge > 0 ? 0 : -0.5;
-    this.knife.position.set(0, 0, 0.02);
-    this.nade.visible = this.nade.visible && a.aiming > 0;
-
-    // Shadow sits on the surface below and shrinks/fades the higher you are
-    const ground = a.ground ?? this.root.position.y;
-    const height = Math.max(0, this.root.position.y - ground);
-    this.shadow.visible = Number.isFinite(ground) && height < 6;
-    this.shadow.position.y = Number.isFinite(ground) ? ground - this.root.position.y : 0;
-    this.shadow.scale.setScalar(Math.max(0.45, 1 - height * 0.18));
-
-    // Blink
-    this.blinkT -= dt;
-    const blink = this.blinkT < 0.12 ? 0.15 : 1;
-    if (this.blinkT < 0) this.blinkT = 2 + Math.random() * 3.5;
-    this.eyes.scale.y = a.frozen ? 1 : blink;
-
-    this.ice.visible = a.frozen && !a.stunned;
-    this.stars.visible = !!a.stunned;
-    if (a.stunned) {
-      this.stars.children.forEach((st, i) => {
-        const ang = this.t * 6 + (i / 3) * Math.PI * 2;
-        st.position.set(Math.cos(ang) * 0.35, Math.sin(this.t * 9 + i) * 0.04, Math.sin(ang) * 0.35);
-        st.rotation.y = ang * 2;
-      });
-    }
-    if (a.frozen) this.ice.rotation.y = Math.sin(this.t * 0.5) * 0.04;
+    this.outline.geometry = this.def.head;
+    this.outline.material = behind[tag ? 1 : 0];
+    this.ring.material = ringMats[tag ? 1 : 0];
+    this.collar.material = this.ribbon.material = mat(tag ? COLOR_TAGGER : COLOR_RUNNER);
   }
 
-  setOpacity(o: number): void {
-    this.root.traverse(c => {
-      const me = c as THREE.Mesh;
-      if (!me.isMesh || me === this.ring || me === this.ice) return;
-      const ma = me.material as THREE.Material;
-      if (o < 1 && !ma.userData.own) {
-        const own = ma.clone();
-        addMist(own);
-        own.userData.own = true;
-        me.material = own;
+  // Only test the short part of the sight line below the tallest fort.
+  // The actual depth test keeps the rest of the animated head untouched.
+  checkCover(map: GameMap, eye: THREE.Vector3): void {
+    const { x, y, z } = this.root.position;
+    const dy = 3.6 - y;
+    const t = dy / (eye.y - y);
+    this.outline.visible = y >= -.5 && dy > .75 && !map.lineOfSight(
+      x, y + .69, z, x + (eye.x - x) * t, 3.6, z + (eye.z - z) * t);
+  }
+
+  setItem(kind: ItemId | null): void {
+    if (this.held === kind) return;
+    this.held = kind;
+    this.item.visible = !!kind;
+    if (kind) this.item.material = mat(ITEMS[kind].color);
+  }
+
+  setRingVisible(show: boolean): void { this.ringVisible = show; }
+
+  land(impact: number): void { this.squash = Math.min(.25, impact * .018); }
+
+  update(dt: number, pose: Pose): void {
+    const { vy, grounded, aiming, climbing, winding, frozen, stunned } = pose;
+    const move = frozen || stunned ? 0 : Math.min(1.32, pose.speed / 6);
+    this.time += dt;
+    if (!frozen) this.walk += dt * (climbing ? 15 : 5 + 13 * move);
+    const step = Math.sin(this.walk);
+    const bob = .019 * Math.sin(this.time * 4) + (grounded ? Math.abs(step) * move * .087 : 0);
+    const stride = climbing ? step : grounded ? step * move : Math.sign(vy) * .61;
+    const lunging = pose.lunge > 0;
+    this.squash *= Math.exp(-dt * 15);
+    const squeeze = (winding ? .19 : stunned ? .2 : .0) + this.squash - (grounded ? 0 : Math.max(0, vy) * .008);
+    const scale = this.bot ? .985 : 1.075;
+    this.figure.scale.set(scale * (1 + squeeze * .47), scale * (1 - squeeze), scale * (1 + squeeze * .47));
+    this.figure.position.y = bob;
+    this.figure.rotation.x = winding ? -.22 : lunging ? .33 : climbing ? .05 : move * .16;
+    this.figure.rotation.z = stunned ? Math.sin(this.time*23)*.23 : -.053 * stride;
+    this.head.position.set(0, .969 + bob * .25, climbing ? -.072 : 0);
+    // Lift the face toward the camera. When running away, keep the ears
+    // and antennae above the head silhouette.
+    const tilt = this.ringVisible ? -.18 - .32 * Math.cos(this.root.rotation.y) : -.095;
+    this.head.rotation.x = tilt - this.figure.rotation.x * .58 + (vy < -4 ? .19 : 0);
+    this.head.rotation.z = stunned ? -.24 : winding ? .16 : .093 * stride;
+    this.eyes.scale.y = frozen || (this.ringVisible && this.time % 3.9 < .105) ? .12 : winding ? .56 : 1;
+    if (this.tail) this.tail.rotation.set(.25 + .16 * Math.abs(stride), .34 * Math.sin(this.walk * .86), 0);
+    this.ribbon.rotation.set(move * .27 + Math.sin(this.time * 10) * .18 - .25, .48 + stride * .14, .3);
+    for (let i = 0; i < 4; i++) {
+      const paw = this.paws[i], side = i % 2 ? 1 : -1;
+      const swing = stride * side;
+      if (i < 2) {
+        const reaching = i === 1 && (aiming > 0 || lunging || winding);
+        paw.position.set(side*(reaching ? .49 : .423),
+          climbing ? .58 + .35*swing : reaching ? .65 + aiming*.33 : .383 + Math.abs(stride)*.115,
+          climbing ? .33 : reaching ? (lunging ? .68 : -.28) : .03 + swing*.24);
+        paw.scale.setScalar(reaching ? .207 : .153);
+      } else {
+        paw.position.set(side*.186, .134 + (climbing ? .17 - swing * .148 : Math.max(0, -swing) * .107), .048 - swing * .239);
+        paw.scale.set(.152, .136, .191);
+        paw.rotation.x = swing * .63;
       }
-      const cur = me.material as THREE.Material;
-      if (cur.userData.own) { cur.transparent = o < 1; cur.opacity = o; }
-    });
+    }
+    if (this.held) this.item.position.copy(this.paws[1].position).y += .219;
+    const floor = pose.ground ?? this.root.position.y;
+    const height = this.root.position.y - floor;
+    this.blob.visible = this.ring.visible = this.ringVisible && height > -.21 && height < 7;
+    this.blob.scale.setScalar(Math.max(.43, 1.06 - height * .21));
+    this.blob.position.y = .018 - height;
+    this.blob.position.x = Math.cos(this.root.rotation.y) * .096;
+    this.blob.position.z = Math.sin(this.root.rotation.y) * .096;
+    this.ring.position.y = .029 - height;
+    this.ring.scale.setScalar(winding ? 1.29 : this.bot ? .96 : 1.13);
+    this.warning.visible = !!winding || (!this.bot && this.ring.visible && !stunned && !frozen);
+    this.warning.material = winding ? warningMat : whiteMat;
+    this.warning.scale.setScalar(winding ? 1 : .65);
+    this.warning.position.set(0, winding ? .3 : .074 - height, .88);
+    this.sparks.visible = !!stunned;
+    this.sparks.rotation.y = this.time * 7;
+    this.ice.visible = frozen;
+    this.ice.rotation.y = Math.sin(this.time * 46) * .047;
+    this.bubble.visible = !!pose.protected;
+    this.bubble.scale.setScalar(1 + .033 * Math.sin(this.time * 11));
+    this.chill.visible = pose.chilled && !frozen;
+    this.chill.position.y = .17;
+    this.trails.visible = !!pose.rushing && move > .8;
+    this.trails.scale.z = .92 + Math.sin(this.time * 49) * .14;
   }
 
-  dispose(): void {
-    this.root.removeFromParent();
-    // Geometries are per-instance; shared cached materials (userData.own unset) stay alive
-    this.root.traverse(o => {
-      const me = o as THREE.Mesh;
-      if (!me.isMesh) return;
-      me.geometry.dispose();
-      const ma = me.material as THREE.Material;
-      if (ma.userData.own || me === this.ring || me === this.ice) ma.dispose();
-    });
-  }
-
-  /** The food body without gear, for the slice effect and lobby portraits. */
-  cloneVisual(): THREE.Group {
-    const g = new THREE.Group();
-    g.add(this.visual.clone(), this.eyes.clone());
-    return g;
-  }
+  dispose(): void { this.root.removeFromParent(); }
 }
 
-// ── Sliced-in-half death ──────────────────────────────────────────────────
-
-interface Half {
-  obj: THREE.Group;
-  plane: THREE.Plane;
-  localPlane: THREE.Plane;
-  vel: THREE.Vector3;
-  spin: THREE.Vector3;
-  rest: boolean;
-}
-
-export class SliceDeath {
-  private halves: Half[] = [];
-  private t = 0;
+// A tag pops the wind-up toy into the air in a flurry of bright confetti.
+export class ToyBurst {
+  private root = new THREE.Group();
+  private velocity: THREE.Vector3;
+  private elapsed = 0;
   done = false;
 
-  constructor(private scene: THREE.Scene, private map: GameMap, ch: Character, x: number, y: number, z: number, facing: number, dirX: number, dirZ: number) {
-    // Diagonal cut straight through the face, like a sword slash in the trailer; halves
-    // fly apart along the cut normal and get shoved along the hit direction
-    const tilt = 0.45;
-    const localN0 = new THREE.Vector3(Math.cos(tilt), Math.sin(tilt), 0);
-    const center = 0.5;
-    for (const side of [1, -1]) {
-      const obj = new THREE.Group();
-      const visual = ch.cloneVisual();
-      visual.position.y = -center;
-      obj.add(visual);
-      obj.position.set(x, y + center, z);
-      obj.rotation.y = facing;
-      obj.updateMatrixWorld(true);
-      const localPlane = new THREE.Plane(localN0.clone().multiplyScalar(side), 0);
-      const plane = localPlane.clone().applyMatrix4(obj.matrixWorld);
-      const n = localN0.clone().applyQuaternion(obj.quaternion);
-      const meshes: THREE.Mesh[] = [];
-      visual.traverse(c => { if ((c as THREE.Mesh).isMesh) meshes.push(c as THREE.Mesh); });
-      for (const me of meshes) {
-        const front = (me.material as THREE.Material).clone() as THREE.MeshLambertMaterial;
-        front.clippingPlanes = [plane];
-        front.clipShadows = true;
-        addMist(front);
-        me.material = front;
-        // Back faces in the food's inside colour fill the cut like a solid cross-section
-        const inner = new THREE.MeshBasicMaterial({ color: ch.def.inside, side: THREE.BackSide, clippingPlanes: [plane] });
-        const cap = new THREE.Mesh(me.geometry, inner);
-        cap.position.copy(me.position);
-        cap.rotation.copy(me.rotation);
-        cap.scale.copy(me.scale);
-        me.parent!.add(cap);
-      }
-      const vel = n.clone().multiplyScalar(side * 2.4).add(new THREE.Vector3(dirX * 2, 4.5, dirZ * 2));
-      const spin = new THREE.Vector3(dirX, 0, dirZ).multiplyScalar(side * 7).add(new THREE.Vector3(0, side * 3, 0));
-      scene.add(obj);
-      this.halves.push({ obj, plane, localPlane, vel, spin, rest: false });
+  constructor(scene: THREE.Scene, c: Character, at: Point, dx: number, dz: number) {
+    const toy = new THREE.Mesh(c.def.head, plastic);
+    toy.add(new THREE.Mesh(c.def.eyes, plastic));
+    this.root.add(toy);
+    this.root.position.set(at.x, at.y + .85, at.z);
+    this.root.rotation.y = c.root.rotation.y;
+    this.velocity = new THREE.Vector3(dx * 3, 5.2, dz * 3);
+    for (let i = 0; i < 6; i++) {
+      const shard = new THREE.Mesh(starGeo, i % 2 ? warningMat : whiteMat);
+      this.root.add(shard);
     }
+    scene.add(this.root);
   }
 
   update(dt: number): void {
-    this.t += dt;
-    for (const h of this.halves) {
-      if (!h.rest) {
-        h.vel.y -= 20 * dt;
-        h.obj.position.addScaledVector(h.vel, dt);
-        h.obj.rotation.x += h.spin.x * dt;
-        h.obj.rotation.y += h.spin.y * dt;
-        h.obj.rotation.z += h.spin.z * dt;
-        const g = this.map.heightAt(h.obj.position.x, h.obj.position.z);
-        if (h.obj.position.y < g + 0.2 && h.vel.y < 0 && h.obj.position.y > g - 0.5) {
-          h.obj.position.y = g + 0.2;
-          h.vel.multiplyScalar(0.35);
-          h.vel.y = -h.vel.y * 0.5;
-          h.spin.multiplyScalar(0.4);
-          if (Math.abs(h.vel.y) < 0.6) h.rest = true;
-        }
-      }
-      h.obj.updateMatrixWorld(true);
-      h.plane.copy(h.localPlane).applyMatrix4(h.obj.matrixWorld);
-      if (this.t > 2.6) h.obj.scale.setScalar(Math.max(0.001, 1 - (this.t - 2.6) * 3));
-    }
-    if (this.t > 3) {
-      for (const h of this.halves) {
-        h.obj.removeFromParent();
-        // Geometry is shared with the living character's clone source; only the slice materials are ours
-        h.obj.traverse(o => { const me = o as THREE.Mesh; if (me.isMesh) (me.material as THREE.Material).dispose(); });
-      }
-      this.done = true;
+    this.elapsed += dt;
+    const t = this.elapsed / .61;
+    if (t >= 1) { this.root.removeFromParent(); this.done = true; return; }
+    this.velocity.y -= 21 * dt;
+    this.root.position.addScaledVector(this.velocity, dt);
+    this.root.rotation.y += 15 * dt;
+    this.root.rotation.x = -t * 6;
+    this.root.scale.setScalar(1 - t*t);
+    for (let i = 1; i < this.root.children.length; i++) {
+      const a = i * Math.PI / 3, size = .6 + t * 1.8;
+      this.root.children[i].position.set(Math.sin(a)*size, Math.cos(a)*size, .1);
     }
   }
 }

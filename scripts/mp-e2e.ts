@@ -1,103 +1,151 @@
-// Two real browser clients: create room, join by invite link, add bots, ready up, play.
-// Usage: npx tsx scripts/mp-e2e.ts <baseUrl> <outDir>
+// Four independent browser clients against the real server. Pass --full to
+// stay through the swap and results. The fourth connection forces WS fallback.
+import assert from 'node:assert/strict';
 import { chromium, type Page } from 'playwright-core';
+import type { Score } from '../src/shared/protocol';
+import { HALF_TIME } from '../src/shared/constants';
 
-const [site, outDir] = process.argv.slice(2);
-const base = `${site}/?lite`; // half-res, no shadows: keeps two software-GL tabs responsive
-const browser = await chromium.launch({
-  channel: 'chrome',
-  headless: true,
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-});
-let failures = 0;
-async function waitFor(fn: () => Promise<boolean>, ms = 15000): Promise<boolean> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) { if (await fn().catch(() => false)) return true; await new Promise(r => setTimeout(r, 250)); }
-  return false;
-}
+const [site='http://127.0.0.1:8080',outDir] = process.argv.slice(2);
+const full = process.argv.includes('--full');
+const browser = await chromium.launch({channel:'chrome',headless:true,
+  args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--ignore-gpu-blocklist',
+    '--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+const errors: string[] = [];
+const catches = new Set<number>();
+const cameBack = new Set<number>();
+const played = new Set<string>();
+const snapshots = new Set<number>();
+type State = {id:number;tick:number;half:number;phase:string;role:string;kit:string[];players:number;cds:number[];scores:Score[];pos:{x:number;y:number;z:number}};
+const status = (p:Page) => p.evaluate('window.__net.state()') as Promise<State>;
+const action = (p:Page,key:string) => p.locator(`.screen.on [data-a="${key}"]`);
+const choose = async (p:Page,key:string) => { await action(p,key).focus(); await p.keyboard.press('Enter'); };
+const photo = async (p:Page,name:string) => {
+  if (outDir && !outDir.startsWith('--')) await p.screenshot({path:`${outDir}/${name}.png`,timeout:30000});
+};
+const start = Date.now();
+const log = (note:string) => console.log('PASS', ((Date.now()-start)/1000).toFixed(1)+'s',note);
 
-/** Poll instead of waitForSelector: rAF-based polling starves while SwiftShader renders WebGL. */
-async function waitVisible(page: Page, sel: string, ms = 15000): Promise<void> {
-  const end = Date.now() + ms;
-  while (Date.now() < end) {
-    if (await page.locator(sel).first().isVisible().catch(() => false)) return;
-    await new Promise(r => setTimeout(r, 200));
-  }
-  throw new Error(`timed out waiting for ${sel}`);
-}
-
-function check(ok: boolean, what: string): void {
-  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`);
-  if (!ok) failures++;
-}
-
-async function client(name: string): Promise<Page> {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
-  const page = await ctx.newPage();
-  page.on('pageerror', e => { console.log(`[${name} pageerror]`, e.message); failures++; });
-  page.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) console.log(`[${name}]`, m.text()); });
+async function client(i:number):Promise<Page> {
+  const page = await browser.newPage({viewport:i===1?{width:1280,height:720}:{width:680,height:400}});
+  page.setDefaultTimeout(25000);
+  page.on('pageerror',e=>{errors.push(e.message);console.log('client',i,e.message);});
+  page.on('console',m=>{ if(m.type()==='error') errors.push(m.text()); });
+  page.on('websocket',ws=>ws.on('framesent',f=>{
+    if (typeof f.payload==='string' && JSON.parse(f.payload).type==='rtc_stop') console.log('UDP fallback',i,Date.now()-start);
+  }));
+  if (i===1) page.on('websocket',ws=>ws.on('framereceived',f=>{
+    if (typeof f.payload!=='string') return;
+    const m=JSON.parse(f.payload);
+    if (m.type==='ev') for (const e of m.events) {
+      if (e.k==='kill' && e.cause==='stab' && m.half===2) catches.add(e.id);
+      if (e.k==='spawn' && m.half===2 && catches.has(e.id)) cameBack.add(e.id);
+      if (e.k==='det' && m.half===2) {
+        played.add(e.kind);
+        console.log('Item',e.kind,'by',e.by,'on tick',m.tick);
+      }
+    }
+  }));
   return page;
 }
 
-const a = await client('A');
-await a.goto(base, { waitUntil: 'load' });
-await a.getByText('CREATE ROOM').click();
-await waitVisible(a, '.room-code');
-const code = (await a.textContent('.room-code'))!.trim();
-check(/^[A-Z0-9]{5}$/.test(code), `room created with code ${code}`);
-check(a.url().endsWith(`#${code}`), 'invite link is in the URL hash');
-
-const b = await client('B');
-await b.goto(`${base}#${code}`, { waitUntil: 'load' });
-await waitVisible(b, '.room-code');
-await a.waitForTimeout(500);
-check((await a.locator('.card').count()) === 2, 'A sees two players after B joins');
-
-await a.getByText('+ BOT').click();
-await a.waitForTimeout(200);
-await a.getByText('+ BOT').click();
-await a.waitForTimeout(400);
-check((await b.locator('.card').count()) === 4, 'B sees bots added by A');
-
-// Rename + character switch propagate
-await b.locator('.name-in').fill('Tester B');
-await b.locator('[data-a=next]').click();
-await a.waitForTimeout(900);
-check((await a.locator('.card .nm', { hasText: 'Tester B' }).count()) === 1, 'rename propagates to other client');
-await a.screenshot({ path: `${outDir}/mp-lobby.png` });
-
-await a.locator('[data-a=ready]').click();
-await b.waitForTimeout(300);
-check((await b.locator('.card.ready').count()) >= 3, 'ready state propagates (A + bots)');
-await b.locator('[data-a=ready]').click();
-await waitVisible(a, '.timer');
-await waitVisible(b, '.timer');
-check(true, 'match started on both clients');
-
-// Move around during the head start + into the chase
-await a.keyboard.down('KeyS');
-await b.keyboard.down('KeyD');
-await a.waitForTimeout(1500);
-await a.keyboard.up('KeyS');
-await b.keyboard.up('KeyD');
-const roleA = await a.getAttribute('.hud', 'data-role');
-const roleB = await b.getAttribute('.hud', 'data-role');
-check(!!roleA && !!roleB, `roles assigned (A=${roleA}, B=${roleB})`);
-await a.screenshot({ path: `${outDir}/mp-a-start.png` });
-await b.screenshot({ path: `${outDir}/mp-b-start.png` });
-// Bots can tag standing humans fast and start the next round's head start, so poll for the clock
-let timerA = '';
-const chased = await waitFor(async () => /^\d:\d\d$/.test(timerA = (await a.textContent('.timer'))?.trim() ?? ''), 12000);
-check(chased, `chase phase reached (timer "${timerA}")`);
-await a.keyboard.down('Enter');
-await a.waitForTimeout(80);
-await a.keyboard.up('Enter');
-await a.waitForTimeout(400);
-await a.screenshot({ path: `${outDir}/mp-a-chase.png` });
-await b.screenshot({ path: `${outDir}/mp-b-chase.png` });
-
-// Leaving returns to title and the other client keeps playing
-await b.keyboard.press('Escape');
-await browser.close();
-console.log(failures ? `${failures} FAILURE(S)` : 'ALL PASS');
-process.exit(failures ? 1 : 0);
+try {
+  const pages = await Promise.all([1,2,3,4].map(client));
+  const [a,b,c,d]=pages;
+  const url=site+'/?lite';
+  await a.goto(url);
+  await action(a,'create').waitFor();
+  await a.keyboard.press('ArrowDown');
+  await a.keyboard.press('Enter');
+  await a.locator('.lobby.on .room-code').waitFor();
+  const code=(await a.locator('.room-code b').innerText()).trim();
+  assert.match(code,/^[A-Z0-9]{5}$/);
+  assert.ok(a.url().endsWith('#'+code));
+  assert.equal(await a.locator('.bots strong').innerText(),'15');
+  log('Created room by keyboard, 15 bots');
+  // Replace Frost with Chain Zap, leave slot 2 alone, and switch slot 3 to Parry.
+  await a.keyboard.press('KeyL');
+  await a.keyboard.press('Enter');
+  await a.keyboard.press('ArrowDown');
+  await a.keyboard.press('Enter');
+  await choose(a,'slot-2');
+  await choose(a,'item-guard');
+  await photo(a,'mp-kit');
+  await a.keyboard.press('KeyL');
+  assert.equal(await a.evaluate('localStorage.getItem("kit-0")'),'["spark","gong","guard"]');
+  await Promise.all([b.goto(url+'#'+code),c.goto(url),d.goto(url+'&udp=0#'+code)]);
+  await choose(c,'join');
+  await c.keyboard.type(code);
+  await c.keyboard.press('Enter');
+  for (const p of pages) await p.locator('.lobby.on .card:nth-child(4)').waitFor();
+  await choose(a,'rm');
+  await b.locator('.bots strong',{hasText:'14'}).waitFor();
+  await choose(a,'add');
+  await c.locator('.bots strong',{hasText:'15'}).waitFor();
+  await b.locator('.name-in').fill('Pudding');
+  await b.keyboard.press('Enter');
+  await a.locator('.card .nm',{hasText:'Pudding'}).waitFor();
+  await choose(b,'next');
+  log('Three joins by link or code, synchronized loadouts, bot count and names');
+  await photo(a,'mp-lobby');
+  assert.ok(await a.locator('.cards').evaluate(el=>el.clientWidth >= el.scrollWidth), 'all four friends fit in the lobby');
+  for(const p of [d,b,c]) await choose(p,'ready');
+  await a.waitForFunction(()=>document.querySelectorAll('.lobby.on .card.ready').length===3);
+  await choose(a,'ready');
+  await Promise.all(pages.map(p=>p.waitForFunction('window.__net.state().phase === "chase"',null,{timeout:45000})));
+  const all=await Promise.all(pages.map(status));
+  assert.equal(new Set(all.map(s=>s.id)).size,4);
+  assert.ok(all.every(s=>s.role==='tagger' && s.players===19 && s.scores.length===4));
+  assert.deepEqual(all[0].kit,['spark','gong','guard']);
+  const transports=await Promise.all(pages.map(p=>p.evaluate('window.__net.transport()')));
+  assert.deepEqual(transports, ['udp','udp','udp','ws']);
+  log('Four chasers in the same 19-player game over UDP and WebSocket');
+  await a.keyboard.down('KeyD');
+  await a.waitForFunction('window.__net.server().x > .1');
+  await a.keyboard.up('KeyD');
+  await a.keyboard.press('KeyJ');
+  await a.keyboard.down('Tab');
+  await a.locator('.board tr.me').waitFor();
+  assert.equal(await a.locator('.board tr').count(),5);
+  await photo(a,'mp-board');
+  await a.keyboard.up('Tab');
+  await photo(a,'mp-chase');
+  log('Server acknowledged movement and the board shows only the four friends');
+  if (full) {
+    await Promise.all(pages.map(p=>p.waitForFunction('window.__net.state().half === 2 && window.__net.state().phase === "chase"',null,{timeout:(HALF_TIME+30)*1000,polling:150})));
+    const half2=await Promise.all(pages.map(status));
+    assert.ok(half2.every(s=>s.role==='runner' && s.players===19 && s.scores.length===4));
+    for (const s of half2) snapshots.add(s.id);
+    log('Timed role switch reached all four clients');
+    await b.waitForFunction('window.__net.server().alive');
+    await b.keyboard.press('KeyJ');
+    await b.waitForFunction('window.__net.state().cds[0] > 0');
+    await a.keyboard.press('KeyK');
+    await a.waitForFunction('window.__net.state().cds[1] > 0');
+    await photo(a,'mp-run');
+    const until=Date.now()+32000;
+    while (Date.now()<until && (!cameBack.size || !played.has('gong') || !played.has('frost'))) await a.waitForTimeout(100);
+    assert.ok([...cameBack].some(id=>snapshots.has(id)),'a friend is tagged and comes back');
+    assert.ok(played.has('gong') && played.has('frost'),'expected Gong and Frost on the first client, received '+JSON.stringify([...played]));
+    assert.ok((await Promise.all(pages.map(status))).every(s=>s.role==='runner'));
+    log('Item events, independent cooldowns and same-side respawn');
+    await Promise.all(pages.map(p=>p.locator('.screen.on .results').waitFor({timeout:(HALF_TIME+30)*1000})));
+    const results=await Promise.all(pages.map(p=>p.locator('.results tr').allTextContents()));
+    assert.equal(results[0].length,5);
+    for(const result of results) assert.deepEqual(result,results[0]);
+    await photo(a,'mp-results');
+    log('Four matching result boards after two timed halves');
+    await Promise.all(pages.map(p=>choose(p,'back')));
+    await b.locator('.lobby.on').waitFor();
+    await Promise.all(pages.map(p=>choose(p,'ready')));
+    await a.waitForFunction('window.__net.state().half === 1 && window.__net.state().scores.every(s => !s.best && !s.total)',null,{timeout:30000});
+    log('Rematch resets scores and roles');
+  }
+  await d.keyboard.press('Escape');
+  await choose(d,'quit'); await choose(d,'quit');
+  await action(d,'create').waitFor();
+  await a.waitForFunction('window.__net.state().players === 18');
+  await d.goto(url+'#'+code);
+  await d.waitForFunction('window.__net.state().players === 19 && window.__net.state().role === "tagger"');
+  log('Leave and join mid-match');
+  assert.deepEqual(errors,[]);
+} finally { await browser.close(); }

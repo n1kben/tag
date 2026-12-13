@@ -1,185 +1,14 @@
-// DOM UI in Boomerang Fu's menu style: chunky outlined display type, candy pills, sky blues.
 import * as THREE from 'three';
+import './style.css';
 import { Character } from './characters';
-import { CHARACTERS, NADE_KINDS, type NadeKind } from '../shared/constants';
-import type { GameMode, LobbyPlayer, Phase, Standing } from '../shared/protocol';
+import { CHARACTERS, HALF_TIME, MAX_BOTS, MAX_PLAYERS, TICK_RATE } from '../shared/constants';
+import { compareScores, type Half, type LobbyPlayer, type Phase, type Score, type Standing } from '../shared/protocol';
+import { DEFAULT_LOADOUT, ITEM_IDS, ITEMS, isLoadout, type ItemId, type Loadout } from '../shared/items';
+import { icon, sticker, tint } from './stickers';
 import type { Role } from '../shared/sim';
-import { PAD_ACTIONS, PAD_BUTTONS, bindsVersion, connectedPads, keyBindable, keyBinds, keyName, padBinds, padsFor, resetBinds, setBind, type InputSource, type PadAction } from './input';
+import { SLOTS, PAD_ACTIONS, PAD_BUTTONS, bindsVersion, connectedPads, keyBindable, keyBinds, keyName, padBinds, padsFor, resetBinds, setBind, type InputSource, type PadAction } from './input';
 import { NINTENDO, capturePad, hintPadId } from './pad';
 import { LEVEL_NAMES, setVolume, sfx, volumes, type Level } from './audio';
-
-const CSS = `
-:root {
-  --ink: #3b2a5c; --pink: #f0408f; --yellow: #ffd23f; --teal: #23f0c7; --red: #ef767a;
-  --sky1: #4fa9f2; --sky2: #9fd5ff; --card: #ffffff; --soft: #efeaff;
-}
-.ui { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h); pointer-events: none; font-family: 'Fredoka', system-ui, sans-serif; color: var(--ink); z-index: 10; }
-.ui * { pointer-events: auto; }
-.ui .pe-none, .ui .pe-none * { pointer-events: none; }
-.screen { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h); display: none; align-items: center; justify-content: center; flex-direction: column; }
-.screen.on { display: flex; }
-.display { font-family: 'Lilita One', 'Fredoka', sans-serif; letter-spacing: 0.02em; color: #fff;
-  -webkit-text-stroke: 0.09em var(--ink); paint-order: stroke fill; text-shadow: 0 0.09em 0 var(--ink); }
-.sky { background: linear-gradient(180deg, var(--sky1) 0%, var(--sky2) 55%, rgba(159,213,255,0.0) 100%); }
-.clouds { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.cloud { position: absolute; background: #fff; border-radius: 999px; opacity: 0.95; animation: drift 60s linear infinite; }
-.cloud::before, .cloud::after { content: ''; position: absolute; background: #fff; border-radius: 50%; }
-.cloud::before { width: 55%; height: 160%; left: 12%; bottom: 20%; }
-.cloud::after { width: 40%; height: 130%; right: 14%; bottom: 25%; }
-@keyframes drift { from { transform: translateX(-30vw); } to { transform: translateX(130vw); } }
-.logo { text-align: center; line-height: 0.85; margin-bottom: 18px; position: relative; }
-.logo .l1 { font-size: clamp(54px, 10vw, 112px); color: var(--yellow); }
-.logo .l2 { font-size: clamp(64px, 12vw, 136px); color: #ff8a3d; display: inline-block; transform: rotate(-4deg); }
-.logo .lines { position: absolute; left: 6%; top: 72%; width: 26%; height: 10px; border-top: 6px solid var(--ink); border-bottom: 6px solid var(--ink); border-radius: 4px; opacity: 0.85; }
-.ribbon { display: inline-block; background: var(--pink); color: #fff; font-family: 'Lilita One'; font-size: 24px; padding: 6px 26px;
-  border-radius: 10px; box-shadow: 0 5px 0 #a8255f; transform: rotate(-2deg); margin-bottom: 30px; letter-spacing: 0.06em; }
-.btn { font-family: 'Lilita One', sans-serif; font-size: 22px; letter-spacing: 0.04em; border: none; cursor: pointer; color: var(--ink);
-  background: #fff; padding: 14px 30px; border-radius: 999px; box-shadow: 0 6px 0 #c3b8e6, 0 10px 24px rgba(59,42,92,0.18);
-  transition: transform 0.08s, box-shadow 0.08s; min-width: 240px; }
-.btn:hover { transform: translateY(-2px) scale(1.03); }
-.btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #c3b8e6; }
-.btn.pink { background: var(--pink); color: #fff; box-shadow: 0 6px 0 #a8255f, 0 10px 24px rgba(240,64,143,0.35); }
-.btn.teal { background: var(--teal); box-shadow: 0 6px 0 #14a88b, 0 10px 24px rgba(35,240,199,0.3); }
-.btn.yellow { background: var(--yellow); box-shadow: 0 6px 0 #c99d12; }
-.btn.small { font-size: 16px; padding: 9px 18px; min-width: 0; box-shadow: 0 4px 0 #c3b8e6; }
-.btn:disabled { opacity: 0.5; cursor: default; transform: none; }
-.col { display: flex; flex-direction: column; gap: 16px; align-items: center; }
-.row { display: flex; gap: 12px; align-items: center; justify-content: center; flex-wrap: wrap; }
-.code-in { font-family: 'Lilita One'; font-size: 22px; width: 150px; text-align: center; text-transform: uppercase; letter-spacing: 0.2em;
-  border: 4px solid #fff; background: rgba(255,255,255,0.75); color: var(--ink); border-radius: 999px; padding: 10px 14px; outline: none; }
-.code-in:focus { border-color: var(--yellow); }
-.status { min-height: 1.4em; color: #fff; font-weight: 600; text-shadow: 0 2px 0 var(--ink); }
-.outlined { color: #fff; font-weight: 700; -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill; text-shadow: 0 3px 0 var(--ink); }
-.outlined kbd { -webkit-text-stroke: 0; text-shadow: none; }
-.hint { position: absolute; bottom: 22px; left: 16px; right: 16px; text-align: center; font-size: 20px; line-height: 1.9; }
-.hint .rule { font-family: 'Lilita One'; font-weight: 400; font-size: 26px; letter-spacing: 0.02em; }
-kbd { background: #fff; color: var(--ink); border-radius: 7px; padding: 1px 8px; box-shadow: 0 3px 0 #c3b8e6; font-family: 'Fredoka'; font-weight: 700; font-size: 0.85em; }
-
-.lobby { background: rgba(255,255,255,0.0); }
-.panel { background: rgba(255,255,255,0.92); border-radius: 28px; padding: 22px 26px 26px; box-shadow: 0 10px 0 #c3b8e6, 0 24px 60px rgba(59,42,92,0.25);
-  max-width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
-.room-code { font-family: 'Lilita One'; font-size: 44px; letter-spacing: 0.18em; color: var(--pink); cursor: pointer; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; margin: 16px 0 20px; min-width: min(760px, calc(100vw - 80px)); }
-.card { background: var(--soft); border-radius: 20px; padding: 10px 10px 12px; text-align: center; position: relative; border: 4px solid transparent; }
-.card.me { border-color: var(--yellow); background: #fff8dc; }
-.card.ready { box-shadow: inset 0 0 0 3px var(--teal); }
-.card img { width: 110px; height: 110px; object-fit: contain; display: block; margin: 0 auto; }
-.card .nm { font-weight: 700; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 3px solid transparent; padding: 4px 8px; line-height: normal; }
-.card .tag { position: absolute; top: 8px; right: 8px; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #fff; }
-.card .tag.rdy { background: var(--teal); }
-.card .arrows { display: flex; justify-content: space-between; position: absolute; top: 50px; left: 4px; right: 4px; }
-.card .arrows button { width: 30px; height: 30px; border-radius: 50%; border: none; background: #fff; font-weight: 800; color: var(--ink); cursor: pointer; box-shadow: 0 3px 0 #c3b8e6; }
-.card .src { margin-top: 6px; max-width: 100%; font-family: 'Fredoka'; font-weight: 600; font-size: 13px; color: #8a7bb5; background: #fff; border: none; border-radius: 999px;
-  padding: 3px 10px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 2px 0 #d9d0f5; }
-.card .dev { display: flex; gap: 4px; justify-content: center; align-items: center; margin-top: 6px; }
-.card .dev .src { margin-top: 0; }
-.card .src.listen { background: var(--yellow); color: var(--ink); }
-.card .gear { flex: none; border: none; background: #fff; border-radius: 50%; width: 24px; height: 24px; cursor: pointer; box-shadow: 0 2px 0 #d9d0f5; font-size: 13px; padding: 0; color: var(--ink); font-weight: 800; }
-.card .dev .src { min-width: 0; height: 24px; padding: 0 8px; line-height: 24px; }
-.screen.menu { background: rgba(59,42,92,0.35); }
-.screen.menu .btn { min-width: 300px; }
-/* CONTROLS shows one device's labels whatever the menus are using */
-.binds.nin .xb { display: none; } .binds.nin .nn { display: inline; }
-.binds.xbl .xb { display: inline; } .binds.xbl .nn { display: none; }
-.card .pn { position: absolute; top: 8px; left: 8px; font-family: 'Lilita One'; font-size: 14px; color: #fff; padding: 1px 8px; border-radius: 999px; }
-.couch { font-weight: 600; color: #8a7bb5; text-align: center; margin-top: -8px; margin-bottom: 14px; }
-.name-in { font-family: 'Fredoka'; font-weight: 600; font-size: 16px; border: 3px solid #d9d0f5; border-radius: 12px; padding: 4px 8px; width: 100%; text-align: center; outline: none; color: var(--ink); }
-.name-in:focus { border-color: var(--yellow); }
-.results { background: #fff8dc; border-radius: 16px; padding: 10px 16px; margin-top: 8px; font-weight: 600; }
-
-.hud { position: fixed; top: 0; left: 0; right: 0; height: var(--app-h); pointer-events: none; display: none; }
-.hud.on { display: block; }
-.hud * { pointer-events: none; }
-/* One per local player: its slice of the screen (split screen), clipping its HUD and name tags */
-.seat { position: absolute; overflow: hidden; }
-.seat.split { outline: 3px solid var(--ink); }
-.seat.split .timer { font-size: 24px; min-width: 90px; padding: 2px 16px 4px; }
-.seat.split .teams { width: min(520px, 80%); top: 16px; }
-.seat.split .banner .big { font-size: clamp(36px, 6vw, 72px); }
-.seat.split .banner .sub { font-size: 18px; }
-.seat.split .keys { font-size: 14px; }
-.seat.split .countdown .n { font-size: 72px; }
-.seat.split .inv { transform: translateX(-50%) scale(0.8); transform-origin: bottom center; }
-/* Each split-screen seat hints for its own device, whatever the menus are using */
-.seat.kb .kbh { display: inline; } .seat.kb .padh { display: none; }
-.seat.pad .padh { display: inline; } .seat.pad .kbh { display: none; }
-.seat.pad .xb { display: inline; } .seat.pad .nn { display: none; }
-.seat.pad.nin .xb { display: none; } .seat.pad.nin .nn { display: inline; }
-.timer { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); background: #fff; border-radius: 999px; padding: 4px 26px 6px;
-  font-family: 'Lilita One'; font-size: 34px; box-shadow: 0 5px 0 #c3b8e6; min-width: 120px; text-align: center; }
-.timer.start { background: var(--yellow); box-shadow: 0 5px 0 #c99d12; }
-.timer.low { color: var(--pink); }
-.teams { position: absolute; top: 22px; left: 50%; transform: translateX(-50%); width: 520px; display: flex; justify-content: space-between; }
-.team { display: flex; gap: 5px; align-items: center; }
-.pip { width: 18px; height: 18px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 2px 0 rgba(59,42,92,0.3); }
-.pip.dead { opacity: 0.3; }
-.hp { position: absolute; top: 58px; left: 18px; display: flex; gap: 4px; }
-.heart { font-size: 22px; filter: drop-shadow(0 2px 0 rgba(59,42,92,0.4)); }
-.inv { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; }
-.slot { position: relative; background: #fff; border-radius: 18px; padding: 6px 12px; min-width: 74px; text-align: center; box-shadow: 0 5px 0 #c3b8e6; }
-.slot kbd { position: absolute; top: -10px; left: -10px; font-size: 14px; }
-.slot.empty { opacity: 0.25; }
-.slot .ic { width: 26px; height: 26px; border-radius: 50%; margin: 2px auto; border: 3px solid var(--ink); }
-.slot .lb { font-weight: 700; font-size: 13px; }
-.keys { position: absolute; bottom: 18px; left: 18px; font-size: 18px; line-height: 2; }
-.feed { position: absolute; top: 14px; right: 16px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-.feed div { background: rgba(255,255,255,0.92); border-radius: 999px; padding: 5px 16px; font-weight: 700; font-size: 17px; box-shadow: 0 3px 0 #c3b8e6; animation: pop 0.25s; }
-.banner { position: absolute; left: 0; right: 0; top: 30%; text-align: center; animation: slam 0.45s cubic-bezier(.2,1.6,.4,1); }
-.banner .big { font-size: clamp(48px, 9vw, 104px); line-height: 1; }
-.banner .sub { font-family: 'Lilita One'; font-size: 26px; color: #fff; text-shadow: 0 3px 0 var(--ink); margin-top: 8px; }
-@keyframes slam { from { transform: scale(2.4) rotate(-6deg); opacity: 0; } to { transform: scale(1) rotate(0); opacity: 1; } }
-@keyframes pop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-.countdown { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: flex-end; padding-bottom: 12vh; flex-direction: column; opacity: 0; transition: opacity 0.3s; }
-.countdown.on { opacity: 1; }
-.countdown .n { font-family: 'Lilita One'; font-size: 110px; line-height: 1; color: var(--yellow); -webkit-text-stroke: 6px #3b2a5c; paint-order: stroke; }
-.countdown .t { font-family: 'Lilita One'; font-size: 30px; color: #fff; -webkit-text-stroke: 4px #3b2a5c; paint-order: stroke; }
-.whiteout { position: absolute; inset: 0; background: #fffef4; opacity: 0; }
-.frostout { position: absolute; inset: 0; box-shadow: inset 0 0 160px 40px rgba(143,227,255,0.85); opacity: 0; transition: opacity 0.2s; }
-.spect { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); background: rgba(59,42,92,0.75); color: #fff; padding: 8px 22px; border-radius: 999px; font-weight: 700; font-size: 20px; }
-.board { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
-.board table { border-collapse: collapse; min-width: 380px; }
-.board td, .board th { padding: 6px 12px; text-align: left; font-weight: 600; }
-.board th { font-family: 'Lilita One'; font-weight: 400; color: #8a7bb5; }
-.board tr.me td { color: var(--pink); }
-.board img { width: 30px; height: 30px; vertical-align: middle; }
-.podium { display: flex; align-items: flex-end; gap: 16px; margin: 20px 0; }
-.podium .p { text-align: center; }
-.podium .p img { width: 120px; height: 120px; }
-.podium .block { border-radius: 16px 16px 0 0; width: 140px; font-family: 'Lilita One'; font-size: 40px; color: #fff; padding-top: 6px; }
-.label { position: absolute; transform: translate(-50%, -100%); white-space: nowrap; pointer-events: none; text-align: center; }
-.label .tagp { display: inline-block; font-weight: 700; font-size: 14px; color: #fff; padding: 1px 8px 2px; border-radius: 999px;
-  box-shadow: 0 2px 0 rgba(59,42,92,0.35); }
-.label .tagp::after { content: ''; position: absolute; left: 50%; bottom: -5px; transform: translateX(-50%); border: 5px solid transparent;
-  border-top-color: inherit; border-bottom: 0; }
-.label .bar { height: 5px; border-radius: 3px; background: rgba(59,42,92,0.4); margin: 2px auto 0; width: 34px; overflow: hidden; }
-.label .bar i { display: block; height: 100%; background: var(--teal); }
-.seg { display: inline-flex; background: rgba(255,255,255,0.55); border-radius: 999px; padding: 4px; gap: 4px; box-shadow: 0 4px 0 rgba(59,42,92,0.15); }
-.seg button { font-family: 'Lilita One', sans-serif; font-size: 16px; letter-spacing: 0.04em; border: none; cursor: pointer; color: var(--ink);
-  background: transparent; padding: 8px 16px; border-radius: 999px; }
-.seg button.on { background: #fff; box-shadow: 0 3px 0 #c3b8e6; }
-.seg button.on.dm { background: var(--yellow); box-shadow: 0 3px 0 #c99d12; }
-.respawn { position: absolute; left: 0; right: 0; top: 58%; text-align: center; font-family: 'Lilita One'; font-size: 28px; color: #fff; text-shadow: 0 3px 0 var(--ink); }
-.debug { position: fixed; top: 8px; right: 8px; background: rgba(0,0,0,0.6); color: #9f9; font: 12px monospace; padding: 6px 10px; border-radius: 6px; display: none; z-index: 30; pointer-events: none; white-space: pre; }
-.mute { position: fixed; bottom: 14px; right: 14px; z-index: 20; }
-.corner { position: absolute; top: calc(16px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right)); }
-/* Touch: the on-screen buttons (touch.ts) carry the labels and grenade counts */
-.touch .keys, .touch .kb, .touch .inv { display: none; }
-.touch .spect { bottom: 140px; }
-/* Gamepad (pad.ts): pad buttons in the hints, Nintendo labels when it looks like one, a focus ring in menus */
-.padh, .nn, .nin .xb { display: none; }
-.pad .padh, .nin .nn { display: inline; }
-.pad .kbh { display: none; }
-.pad .screen button:focus { outline: 4px solid var(--yellow); outline-offset: 4px; }
-.binds { display: grid; grid-template-columns: auto auto; gap: 12px 18px; align-items: center; font-weight: 700; font-size: 20px; }
-.binds .btn { min-width: 220px; }
-.binds .btn.listen { background: var(--yellow); }
-.hud .feed { top: calc(14px + env(safe-area-inset-top)); right: calc(16px + env(safe-area-inset-right)); }
-.hud .timer { top: calc(14px + env(safe-area-inset-top)); }
-@media (max-width: 640px) { .teams { width: 92vw; } .keys { display: none; } .btn { min-width: 200px; } }
-`;
-
-const NADE_LABEL: Record<NadeKind, string> = { flash: 'Flash', frost: 'Frost' };
-const NADE_CSS: Record<NadeKind, string> = { flash: '#fff2a8', frost: '#8fe3ff' };
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -222,16 +51,19 @@ export function portrait(character: number): string {
     const sun = new THREE.DirectionalLight(0xfff1dc, 1.4);
     sun.position.set(-2, 4, 4);
     scene.add(sun);
-    const ch = new Character(character);
+    const ch = new Character(character, character >= 8);
+    if (character === 9) ch.setRole('tagger');
     ch.setRingVisible(false);
     ch.update(0.016, { speed: 0, vy: 0, grounded: true, lunge: 0, aiming: 0, frozen: false, chilled: false });
     ch.root.rotation.y = -0.35;
     scene.add(ch.root);
     const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
-    cam.position.set(0, 1.25, 3.1);
-    cam.lookAt(0, 0.55, 0);
+    const tall = character === 0;
+    cam.position.set(0, 1.67, tall ? 4.19 : 3.71);
+    cam.lookAt(0, tall ? 1.03 : .905, 0);
     portraitRenderer.render(scene, cam);
     const url = portraitRenderer.domElement.toDataURL('image/png');
+    ch.dispose();
     portraitCache.set(character, url);
     return url;
   } catch {
@@ -239,9 +71,18 @@ export function portrait(character: number): string {
   }
 }
 
-export interface TitleHandlers { practice(mode: GameMode): void; create(mode: GameMode): void; join(code: string): void }
+
+export function loadKit(n: number): Loadout {
+  try {
+    const kit = JSON.parse(localStorage.getItem('kit-' + n) ?? 'null');
+    if (isLoadout(kit)) return kit;
+  } catch { /* Private browsing may disable storage. */ }
+  return [...DEFAULT_LOADOUT];
+}
+
+export interface TitleHandlers { practice(): void; create(): void; join(code: string): void }
 export interface LobbyHandlers {
-  mode(mode: GameMode): void;
+  kit(kit: Loadout, seat: number): void;
   rename(name: string, seat: number): void;
   character(delta: number, seat: number): void;
   addSeat(): void;
@@ -263,25 +104,39 @@ export interface MenuHandlers {
   leave(): void;
 }
 
+
 export interface HudState {
   phase: Phase;
+  half: Half;
   timeLeft: number;
   role: Role;
   alive: boolean;
   frozen: number;
   blind: number;
-  nades: Record<NadeKind, number>;
-  teams: { id: number; role: Role; alive: boolean }[];
-  spectating: string | null;
-  mode: GameMode;
-  respawn: number; // deathmatch: seconds until you're back in
+  kit: Loadout;
+  cooldowns: number[];
+  respawn: number;
+  scores: Standing[];
+  id: number;
+  threats: number;
+  climbHint: 'grab' | 'hang' | 'bounce' | null;
+  aimSlot: number;
+  hop: number;
 }
+
+const seconds = (ticks: number) => (ticks / TICK_RATE).toFixed(1) + 's';
+const finishTime = (ticks: number) => (ticks / TICK_RATE).toFixed(2) + 's';
+// An active timer should never say 0.0 while the action is still locked.
+const remaining = (s: number) => Math.max(.1, s).toFixed(1);
+const clock = (s: number) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
 export class UI {
   readonly root = el('div', 'ui');
-  private title = el('div', 'screen sky');
+  private title = el('div', 'screen title');
+  private join = el('div', 'screen overlay');
+  private locker = el('div', 'screen overlay');
   private lobby = el('div', 'screen lobby');
-  private end = el('div', 'screen');
+  private end = el('div', 'screen overlay');
   private controls = el('div', 'screen sky');
   private settings = el('div', 'screen sky');
   private menu = el('div', 'screen menu');
@@ -296,13 +151,10 @@ export class UI {
   private lobbyArgs: Parameters<UI['updateLobby']> | null = null; // to redraw the lobby on the way back from CONTROLS
   private controlsOff: (() => void) | null = null;
   private names = new Map<number, { name: string; character: number }>();
-  private titleMode: GameMode = 'tag';
+  private boardKey = '';
 
   constructor() {
-    const style = document.createElement('style');
-    style.textContent = CSS;
-    document.head.appendChild(style);
-    this.root.append(this.hud, this.title, this.lobby, this.end, this.controls, this.settings, this.menu, this.debugEl);
+    this.root.append(this.hud, this.title, this.join, this.locker, this.lobby, this.end, this.controls, this.settings, this.menu, this.debugEl);
     document.body.appendChild(this.root);
 
     this.hud.append(this.feed, this.board);
@@ -335,52 +187,60 @@ export class UI {
     return id === null ? '' : this.names.get(id)?.name ?? `#${id}`;
   }
 
-  // ── Title ───────────────────────────────────────────────────────────────
+
   showTitle(h: TitleHandlers): void {
     this.hideAll();
-    this.title.innerHTML = '';
-    const clouds = el('div', 'clouds');
-    for (let i = 0; i < 6; i++) {
-      const c = el('div', 'cloud');
-      const w = 120 + Math.random() * 160;
-      Object.assign(c.style, { width: `${w}px`, height: `${w * 0.32}px`, top: `${4 + Math.random() * 34}%`, animationDelay: `${-Math.random() * 60}s`, animationDuration: `${50 + Math.random() * 40}s` });
-      clouds.appendChild(c);
-    }
-    const box = el('div', 'col');
-    box.style.position = 'relative';
-    box.innerHTML = `
-      <div class="logo"><div class="lines"></div><div class="display l1">ROOFTOP</div><div class="display l2">FU!</div></div>
-      <div class="ribbon">ROOFTOP SHOWDOWN</div>
-      <div class="seg" data-a="modes">${modeButtons(this.titleMode)}</div>
-      <button class="btn pink" data-a="practice">PLAY VS BOTS</button>
-      <button class="btn" data-a="create">CREATE ROOM</button>
-      <div class="row"><input class="code-in" maxlength="5" placeholder="CODE" /><button class="btn teal small" data-a="join">JOIN</button></div>
-      <div class="status"></div>`;
-    this.titleStatus = box.querySelector('.status')!;
-    const code = box.querySelector('input')!;
-    box.querySelector('[data-a=practice]')!.addEventListener('click', () => h.practice(this.titleMode));
-    box.querySelector('[data-a=create]')!.addEventListener('click', () => h.create(this.titleMode));
-    const modes = box.querySelector<HTMLElement>('[data-a=modes]')!;
-    modes.addEventListener('click', e => {
-      const m = (e.target as HTMLElement).dataset.m as GameMode | undefined;
-      if (!m) return;
-      this.titleMode = m;
-      modes.innerHTML = modeButtons(m);
-      hint.innerHTML = titleHint(m);
-    });
-    const join = () => {
-      const c = code.value.trim().toUpperCase();
-      if (c.length < 4) { this.setStatus('Enter a room code'); return; }
-      h.join(c);
-    };
-    box.querySelector('[data-a=join]')!.addEventListener('click', join);
-    code.addEventListener('keydown', e => { if (e.key === 'Enter') join(); });
-    const hint = el('div', 'hint outlined', titleHint(this.titleMode));
-    const settings = el('button', 'btn small corner', '⚙ SETTINGS');
-    settings.dataset.a = 'settings';
-    settings.addEventListener('click', () => this.showSettings());
-    this.title.append(clouds, box, hint, settings);
+    this.title.innerHTML = `
+      <div class="title-stack">
+        <h1 class="logo" aria-label="Rooftop Fu"><span data-word="ROOFTOP">ROOFTOP</span>
+          <strong data-word="FU!">FU!</strong></h1>
+        <div class="title-buttons">
+          <button class="btn pink" data-a="practice">${icon('play')}Play solo${icon('arrow')}</button>
+          <button class="btn" data-a="create">${icon('friends')}Create room${icon('arrow')}</button>
+          <button class="btn" data-a="join">${icon('ticket')}Join room${icon('arrow')}</button>
+        </div>
+        <div class="status"></div>
+      </div>
+      <button class="btn round corner" data-a="settings" aria-label="Settings">${icon('cog')}</button>
+      <div class="legend">${hint('<kbd>↑</kbd><kbd>↓</kbd> Choose &nbsp; <kbd>Enter</kbd> Select', padKey('A','B') + ' Select &nbsp; ' + padKey('B','A') + ' Back')}</div>`;
+    this.titleStatus = this.title.querySelector('.status')!;
+    this.title.querySelector('[data-a=practice]')!.addEventListener('click', h.practice);
+    this.title.querySelector('[data-a=create]')!.addEventListener('click', h.create);
+    this.title.querySelector('[data-a=join]')!.addEventListener('click', () => this.joinCode(h));
+    this.title.querySelector('[data-a=settings]')!.addEventListener('click', () => this.showSettings());
     this.title.classList.add('on');
+  }
+
+  private joinCode(h: TitleHandlers): void {
+    this.hideAll();
+    this.join.classList.add('on');
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    this.join.innerHTML = `<div class="panel col">
+      <h2>Join room</h2>
+      <input class="code-in" aria-label="Room code" maxlength="5" autocomplete="off" placeholder="CODE">
+      <div class="letters">${[...alphabet].map(c => `<button data-a="type-${c}">${c}</button>`).join('')}</div>
+      <div class="row"><button class="btn small" data-a="back">Back</button>
+        <button class="btn small" data-a="erase">Erase</button><button class="btn pink" data-a="confirm">Join</button></div>
+      <div class="status"></div></div>`;
+    const field = this.join.querySelector('input')!;
+    this.titleStatus = this.join.querySelector('.status')!;
+    const submit = () => {
+      const code = field.value.trim().toUpperCase();
+      if (code.length !== 5) { this.setStatus('Enter the five letters or numbers on the invite.'); return; }
+      h.join(code);
+    };
+    this.join.querySelector('[data-a=confirm]')!.addEventListener('click', submit);
+    this.join.querySelector('[data-a=back]')!.addEventListener('click', () => this.showTitle(h));
+    this.join.querySelector('[data-a=erase]')!.addEventListener('click', () => { field.value = field.value.slice(0, -1); });
+    for (const key of this.join.querySelectorAll<HTMLButtonElement>('.letters button')) {
+      key.onclick = () => { if (field.value.length < 5) field.value += key.textContent; };
+    }
+    field.onkeydown = e => {
+      if (e.key === 'Enter') submit();
+      if (e.key === 'Escape') this.showTitle(h);
+    };
+    if (!document.documentElement.classList.contains('pad')) field.focus();
+    else this.join.querySelector<HTMLElement>('.letters button')?.focus();
   }
 
   setStatus(text: string): void {
@@ -531,48 +391,66 @@ export class UI {
   }
 
   /** `local`: this screen's players (split-screen seats), seat 1 first. `joining`: + PLAYER is waiting for a device. */
-  updateLobby(roomId: string, players: LobbyPlayer[], local: LocalSeat[], inMatch: boolean, mode: GameMode, last: Standing[] | undefined, joining: boolean): void {
-    this.lobbyArgs = [roomId, players, local, inMatch, mode, last, joining];
+  updateLobby(roomId: string, players: LobbyPlayer[], local: LocalSeat[], inMatch: boolean, last: Standing[] | undefined, joining: boolean): void {
+    this.lobbyArgs = [roomId, players, local, inMatch, last, joining];
     this.setNames(players);
     if (!this.lobby.classList.contains('on') || !this.lobbyHandlers) return;
     const h = this.lobbyHandlers;
     const myId = local[0]?.id ?? -1;
     const me = players.find(p => p.id === myId);
     const seatOf = (id: number) => local.findIndex(l => l.id === id);
+    const humans = players.filter(p => !p.bot).sort((a, b) => {
+      // Keep every local player's controls visible in a crowded online room.
+      const order = (p: LobbyPlayer) => seatOf(p.id) < 0 ? local.length : seatOf(p.id);
+      return order(a) - order(b);
+    });
+    const bots = players.length - humans.length;
+    const focus = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.a : null;
     const card = (p: LobbyPlayer) => {
       const n = seatOf(p.id);
-      const chip = n >= 0 && local.length > 1 ? `<div class="pn" style="background:${SEAT_COLORS[n]}">P${n + 1}</div>` : '';
-      const src = n >= 0 ? `<div class="dev"><button class="src ${local[n].changing ? 'listen' : ''}" data-a="seatdev-${n}" title="${esc(deviceTitle(local[n].device))} · click, then press a button or key to change">${local[n].changing ? 'PRESS A BUTTON OR KEY…' : deviceLabel(local[n].device)}</button><button class="gear" data-a="ctl-${n}" title="Controls for this device">⚙</button>${n > 0 ? `<button class="gear" data-a="drop-${n}" title="Remove this player">✕</button>` : ''}</div>` : '';
-      // Every player on this screen can rename themselves; everyone else's name sits in a box of the same size
-      if (n >= 0) return `${chip}<div class="arrows"><button data-a="${n ? `prev-${n}` : 'prev'}">‹</button><button data-a="${n ? `next-${n}` : 'next'}">›</button></div>
-              <input class="name-in" data-n="${n}" maxlength="16" value="${esc(p.name)}" />${src}`;
-      return `<div class="nm">${esc(p.name)}</div>`;
+      const arrows = n < 0 ? '' : `<div class="arrows">
+        <button aria-label="Previous toy" data-a="${n ? 'prev-' + n : 'prev'}">‹</button>
+        <button aria-label="Next toy" data-a="${n ? 'next-' + n : 'next'}">›</button></div>`;
+      const name = n < 0 ? `<div class="nm">${esc(p.name)}</div>` :
+        `<input class="name-in" data-n="${n}" aria-label="Player name" maxlength="16" value="${esc(p.name)}"/>`;
+      const items = p.kit.map(k => `<i style="${tint(k)}">${sticker(k)}</i>`).join('');
+      const controls = n < 0 ? '' : `<div class="dev">
+        <button class="src" data-a="seatdev-${n}" title="${esc(deviceTitle(local[n].device))}">${local[n].changing ? 'Press a key' : deviceLabel(local[n].device)}</button>
+        <button class="gear" data-a="ctl-${n}" aria-label="Controls">${icon('cog')}</button>
+        ${n > 0 ? `<button class="gear" data-a="drop-${n}" aria-label="Drop out">×</button>` : ''}</div>`;
+      return `<div class="card ${n >= 0 ? 'me' : ''} ${p.ready ? 'ready' : ''}">
+        <div class="tag">${p.ready ? 'Ready!' : n === 0 ? 'You' : n > 0 ? 'P' + (n + 1) : 'Picking'}</div>
+        <div class="toy"><img src="${portrait(p.character)}" alt="${CHARACTERS[p.character]}"/>${arrows}</div>
+        ${name}${n < 0 ? `<div class="mini-kit">${items}</div>` :
+        `<button class="mini-kit" data-a="kit-${n}">${items}<span class="kit-caption">${n === 0 ? hint('<kbd>L</kbd>',padKey('Y','X')) : ''} Loadout</span></button>`}
+        ${controls || `<div class="toy-name">${esc(CHARACTERS[p.character])}</div>`}</div>`;
     };
-    const results = last?.length
-      ? `<div class="results">🏆 Last match: <b>${esc(last[0].name)}</b> won with ${last[0].score} pts</div>` : '';
-    const html = `
-      <div class="panel">
-        <div class="row" style="justify-content:space-between">
-          <div><div style="font-weight:700;color:#8a7bb5">ROOM CODE · click to copy link</div><div class="room-code" title="Copy invite link">${esc(roomId)}</div></div>
-          <div class="row"><button class="btn small" data-a="add">+ BOT</button><button class="btn small" data-a="rm">− BOT</button><button class="btn small ${joining ? 'yellow' : ''}" data-a="addseat">${joining ? 'PRESS A BUTTON OR KEY…' : '+ PLAYER'}</button><button class="btn small" data-a="settings" title="Settings: music and sound">⚙</button><button class="btn small" data-a="leave">LEAVE</button></div>
+    const html = `<div class="room panel">
+      <div class="room-head">
+        <button class="btn small" data-a="leave">${icon('back')} Leave</button>
+        <button class="room-code" data-a="copy" aria-label="Copy invite link"><small>Invite code</small><b>${esc(roomId)}</b>${icon('copy')}</button>
+        <button class="btn round small" data-a="settings" aria-label="Settings">${icon('cog')}</button>
+      </div>
+      <div class="room-mode"><h2>Deathmatch</h2>
+      <div>${bots ? `Chase for ${HALF_TIME}s, then escape for ${HALF_TIME}s.` : `Switch sides after ${HALF_TIME}s.`} Longest run wins!</div></div>
+      <div class="lineup">
+        <div class="cards">${humans.map(card).join('')}</div>
+        <span class="versus display">VS</span>
+        <div class="bots">
+          <div class="bot-toy"><img src="${portrait(9)}" alt="Wind-up bot"/></div>
+          <div class="counter"><button data-a="rm" aria-label="Remove bot" ${!bots ? 'disabled' : ''}>−</button>
+          <strong>${bots}</strong>
+          <button data-a="add" aria-label="Add bot" ${bots >= MAX_BOTS || players.length >= MAX_PLAYERS ? 'disabled' : ''}>+</button></div>
+          <b>${bots === 1 ? 'BOT' : 'BOTS'}</b>
         </div>
-        <div class="row" style="justify-content:flex-start;margin-top:10px">
-          <div class="seg" data-a="modes">${modeButtons(mode)}</div>
-          <div style="font-weight:600;color:#8a7bb5">${mode === 'dm' ? '3 minutes · tag a runner to swap sides · most points wins' : 'Rounds · teams swap when the taggers win'}</div>
-        </div>
-        ${results}
-        <div class="cards">${players.map(p => `
-          <div class="card ${seatOf(p.id) >= 0 ? 'me' : ''} ${p.ready ? 'ready' : ''}">
-            ${p.bot ? '<div class="tag">BOT</div>' : p.ready ? '<div class="tag rdy">READY</div>' : ''}
-            <img src="${portrait(p.character)}" alt="${CHARACTERS[p.character]}" />
-            ${card(p)}
-          </div>`).join('')}</div>
-        <div class="couch">${local.length < MAX_SEATS ? `Same screen: press <b>A</b> on another controller, or <b>Enter</b> on the keyboard, to join (up to ${MAX_SEATS}, split screen). B / Esc drops out.` : `${MAX_SEATS} players on this screen.`}${local.length > 1 ? ' Their pad: bumpers change character.' : ''} Your device: click it, then press the one you want.</div>
-        <div class="row">
-          ${inMatch ? '<div class="status" style="color:#8a7bb5;text-shadow:none">Match in progress — you\'ll join next round</div>'
-            : `<button class="btn ${me?.ready ? '' : 'pink'}" data-a="ready">${me?.ready ? 'CANCEL' : players.length < 2 ? 'ADD A BOT OR A PLAYER' : "I'M READY!"}</button>`}
-        </div>
-      </div>`;
+      </div>
+      ${last?.length ? `<div class="last-winner">${icon('crown')} Last match &nbsp; ${esc(last[0].name)} · ${seconds(last[0].best)}</div>` : ''}
+      <div class="room-foot">
+        <button class="btn small" data-a="addseat" ${local.length >= MAX_SEATS ? 'disabled' : ''}>${joining ? 'Press a key or button' : '+ Local player'}</button>
+        <button class="btn pink" data-a="ready" ${players.length < 2 || inMatch ? 'disabled' : ''}>${inMatch ? 'Joining…' : me?.ready ? 'Cancel ready' : players.length < 2 ? 'Add a bot or friend' : humans.length === 1 ? 'Start game' : "I'm ready!"}</button>
+        <div class="ready-count">${humans.filter(p => p.ready).length} / ${humans.length} ready</div>
+      </div>
+    </div>`;
     // Mid-edit, rebuild everything around the name input but keep that element attached, so the caret,
     // selection, IME composition and on-screen keyboard survive other players changing the lobby
     const typing = document.activeElement instanceof HTMLInputElement && this.lobby.contains(document.activeElement) ? document.activeElement : null;
@@ -592,12 +470,16 @@ export class UI {
       if (this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
     }); };
     for (let n = 0; n < local.length; n++) {
+      q(`kit-${n}`)?.addEventListener('click', () => {
+        const player = players.find(p => p.id === local[n].id);
+        if (player) this.pickKit(n, player.kit, h);
+      });
       q(`ctl-${n}`)?.addEventListener('click', () => controls(n));
       q(`seatdev-${n}`)?.addEventListener('click', () => h.changeDevice(n));
     }
     // Pointing at a local player's card (mouse, or the pad's focus ring) buzzes their pad
     const cards = [...this.lobby.querySelectorAll<HTMLElement>('.card')];
-    players.forEach((p, i) => {
+    humans.forEach((p, i) => {
       const n = seatOf(p.id);
       if (n < 0 || !cards[i]) return;
       cards[i].addEventListener('mouseenter', () => h.identify(n));
@@ -612,13 +494,16 @@ export class UI {
       q(`next-${n}`)?.addEventListener('click', () => h.character(1, n));
       q(`drop-${n}`)?.addEventListener('click', () => h.dropSeat(n));
     }
-    q('modes')?.addEventListener('click', e => {
-      const m = (e.target as HTMLElement).dataset.m as GameMode | undefined;
-      if (m && !inMatch && m !== mode) h.mode(m);
+    q('copy')?.addEventListener('click', async () => {
+      const status = q('copy')!.querySelector('small')!;
+      try {
+        await navigator.clipboard.writeText(`${location.origin}${location.pathname}#${roomId}`);
+        status.textContent = 'Copied!';
+      } catch {
+        status.textContent = 'Share code';
+      }
     });
-    this.lobby.querySelector('.room-code')?.addEventListener('click', () => {
-      void navigator.clipboard?.writeText(`${location.origin}${location.pathname}#${roomId}`);
-    });
+    if (focus && !typing) this.lobby.querySelector<HTMLElement>(`[data-a="${focus}"]`)?.focus({ preventScroll: true });
     for (const nameIn of this.lobby.querySelectorAll<HTMLInputElement>('.name-in')) {
       if (nameIn.dataset.bound) continue;
       nameIn.dataset.bound = '1';
@@ -633,6 +518,83 @@ export class UI {
     }
   }
 
+  private pickKit(n: number, initial: Loadout, h: LobbyHandlers): void {
+    this.hideAll();
+    h.controlsFor(n);
+    const kit: Loadout = [...initial];
+    let slot = 0;
+    const root = this.locker;
+    const finish = (save: boolean) => {
+      if (save) {
+        try { localStorage.setItem('kit-' + n, JSON.stringify(kit)); } catch { /* session only */ }
+        h.kit(kit, n);
+      }
+      h.controlsFor(null);
+      this.showLobby(h);
+      if (this.lobbyArgs) this.updateLobby(...this.lobbyArgs);
+      this.lobby.querySelector<HTMLElement>(`[data-a=kit-${n}]`)?.focus();
+    };
+    root.classList.add('on');
+    root.innerHTML = `<div class="panel loadout">
+      <div class="kit-head"><button class="btn small" data-a="back">${icon('back')} Back</button>
+        <h2>Runner kit</h2><button class="btn small pink" data-a="save">${hint('<kbd>L</kbd>',padKey('Start','+'))} Done</button></div>
+      <div class="kit-body">
+        <div class="kit-slots">
+          <h3>Pick a slot</h3>
+          ${SLOTS.map((_, i) => `<button data-a="slot-${i}"></button>`).join('')}
+          <div class="kit-info"></div>
+        </div>
+        <div class="catalog">${ITEM_IDS.map(k => `<button data-a="item-${k}" style="${tint(k)}">${sticker(k)}<span>${ITEMS[k].name}</span><b></b></button>`).join('')}</div>
+      </div></div>`;
+    const button = (key: string) => root.querySelector<HTMLButtonElement>(`[data-a="${key}"]`)!;
+    const info = (kind: ItemId) => {
+      const item = ITEMS[kind];
+      root.querySelector('.kit-info')!.innerHTML = `<h3>${item.name} · ${item.cooldown}s</h3>
+        <b>${item.style === 'throw' ? 'Tap to drop · hold to aim' : item.style === 'instant' ? 'Press to use' : 'Press to place'}</b><p>${item.tip}</p>`;
+    };
+    const update = () => {
+      kit.forEach((k, i) => {
+        const btn = button('slot-' + i);
+        btn.innerHTML = hint(keyAction(SLOTS[i]), padAction(SLOTS[i], hintPadId())) + sticker(k) + ITEMS[k].name;
+        btn.classList.toggle('chosen', slot === i);
+        btn.setAttribute('aria-pressed', String(slot === i));
+      });
+      for (const k of ITEM_IDS) {
+        const i = kit.indexOf(k), btn = button('item-' + k);
+        btn.classList.toggle('equipped', i >= 0);
+        btn.querySelector('b')!.textContent = i < 0 ? '' : String(i + 1);
+      }
+    };
+    for (const [i] of SLOTS.entries()) {
+      const btn = button('slot-' + i);
+      btn.onclick = () => {
+        slot = i;
+        update();
+        info(kit[i]);
+        button('item-' + kit[i]).focus();
+      };
+      btn.onfocus = btn.onmouseenter = () => info(kit[i]);
+    }
+    for (const k of ITEM_IDS) {
+      const btn = button('item-' + k);
+      btn.onmouseenter = btn.onfocus = () => info(k);
+      btn.onclick = () => {
+        const current = kit.indexOf(k);
+        if (current >= 0) kit[current] = kit[slot];
+        kit[slot] = k;
+        slot = (slot + 1) % kit.length;
+        sfx.ui();
+        update();
+        info(k);
+      };
+    }
+    button('save').onclick = () => finish(true);
+    button('back').onclick = () => finish(false);
+    update();
+    info(kit[0]);
+    button('slot-0').focus();
+  }
+
   // ── In game ─────────────────────────────────────────────────────────────
   showHud(): void {
     this.hideAll();
@@ -642,8 +604,8 @@ export class UI {
   killfeed(html: string): void {
     const d = el('div', '', html);
     this.feed.prepend(d);
-    while (this.feed.children.length > 5) this.feed.lastChild!.remove();
-    setTimeout(() => d.remove(), 5000);
+    while (this.feed.children.length > 3) this.feed.lastChild!.remove();
+    setTimeout(() => d.remove(), 2400);
   }
 
   /** The scores (Tab / Select held), or always in the spare quarter of a three-way split. `mine`: this screen's players. */
@@ -653,25 +615,36 @@ export class UI {
     this.board.style.display = show ? 'block' : 'none';
     Object.assign(this.board.style, r ? { left: `${r.x + r.w / 2}px`, top: `${r.y + r.h / 2}px` } : { left: '', top: '' });
     if (!show) return;
-    this.board.innerHTML = `<table><tr><th></th><th>PLAYER</th><th>PTS</th><th>KILLS</th><th>SURVIVED</th></tr>${[...standings].sort((a, b) => b.score - a.score).map(s => `
-      <tr class="${mine.includes(s.id) ? 'me' : ''}"><td><img src="${portrait(s.character)}" /></td><td>${esc(s.name)}</td><td>${s.score}</td><td>${s.kills}</td><td>${s.survived}</td></tr>`).join('')}</table>`;
+    const key = standings.map(p => [p.id, p.best, p.tags, p.total, p.drops].join()).join('|');
+    if (key === this.boardKey) return;
+    this.boardKey = key;
+    this.board.innerHTML = table(standings, mine);
   }
 
   showMatchEnd(standings: Standing[], mine: number[], back: () => void): void {
     this.hideAll();
-    const top = standings.slice(0, 3);
-    const order = [1, 0, 2].filter(i => top[i]);
-    const heights = [150, 110, 80];
-    const colors = ['#ffd23f', '#c3b8e6', '#f0a070'];
-    this.end.innerHTML = `
-      <div class="panel col" style="background:rgba(255,255,255,0.95)">
-        <div class="display" style="font-size:64px;color:var(--yellow)">${esc(top[0]?.name ?? '')} WINS!</div>
-        <div class="podium">${order.map(i => `
-          <div class="p"><img src="${portrait(top[i].character)}" /><div style="font-weight:700">${esc(top[i].name)}</div>
-            <div class="block" style="height:${heights[i]}px;background:${colors[i]}">${i + 1}</div><div style="font-weight:700">${top[i].score} pts</div></div>`).join('')}</div>
-        <div style="font-weight:600;color:#8a7bb5">${[...standings].sort((a, b) => b.score - a.score).map(s => `${mine.includes(s.id) ? '<b style="color:var(--pink)">' : ''}${esc(s.name)} ${s.score}${mine.includes(s.id) ? '</b>' : ''}`).join(' · ')}</div>
-        <button class="btn pink" data-a="back">BACK TO LOBBY</button>
-      </div>`;
+    const [top, next] = standings;
+    if (!top) { back(); return; }
+    const winners = standings.filter(p => compareScores(top, p) === 0);
+    const tie = winners.length > 1;
+    const decidingStat = !next || tie || top.best !== next.best ? 'Longest run'
+      : top.total !== next.total ? 'Tiebreak · Total alive'
+      : top.tags !== next.tags ? 'Tiebreak · Tags' : 'Tiebreak · Drops';
+    const award = (stat: 'tags' | 'combo', label: string) => {
+      const count = Math.max(...standings.map(p => p[stat]));
+      if (stat === 'combo' && count < 2) return '';
+      if (!count) return 'No tags this match';
+      const leaders = standings.filter(p => p[stat] === count);
+      return `${label} · ${leaders.length === 1 ? esc(leaders[0].name) : 'Tied'} ${stat === 'combo' ? '×' : ''}${count}`;
+    };
+    this.end.innerHTML = `<div class="panel col results">
+      <div class="medal">${icon('crown')} ${decidingStat}</div>
+      <h2>${tie ? 'Draw!' : esc(top.name) + ' wins!'}</h2>
+      <div class="winner">${winners.slice(0, 4).map(p => `<img src="${portrait(p.character)}" alt="">`).join('')}${finishTime(top.best)}</div>
+      ${table(standings, mine)}
+      <p>${[award('tags', 'Most tags'), award('combo', 'Best combo')].filter(Boolean).join(' &nbsp; / &nbsp; ')}</p>
+      <button class="btn pink" data-a="back">Back to lobby</button>
+    </div>`;
     this.end.querySelector('[data-a=back]')!.addEventListener('click', back);
     this.end.classList.add('on');
   }
@@ -682,11 +655,13 @@ export class UI {
   }
 
   hideAll(): void {
-    for (const s of [this.title, this.lobby, this.end, this.controls, this.settings, this.menu]) s.classList.remove('on');
+    for (const s of [this.title, this.join, this.locker, this.lobby, this.end, this.controls, this.settings, this.menu]) s.classList.remove('on');
     capturePad(null);
     this.controlsOff?.(); // leaving CONTROLS by any route (BACK, or a match starting under it)
     this.controlsOff = null;
     this.hud.classList.remove('on');
+    this.boardKey = '';
+    this.feed.replaceChildren();
     this.board.style.display = 'none';
     for (const h of this.seats) h.hideLabelsExcept(new Set());
   }
@@ -703,7 +678,14 @@ export class SeatHud {
   readonly root = el('div', 'seat');
   private labels = el('div', 'pe-none');
   private bannerEl = el('div', 'pe-none');
-  private countdown = el('div', 'countdown', '<div class="n"></div><div class="t"></div>');
+  private timer = el('div', 'timer');
+  private stats = el('div', 'stats');
+  private impactEl = el('div', 'impact');
+  private rank = el('div', 'rank');
+  private inventory = el('div', 'inv');
+  private guide = el('div', 'guide', icon('arrow'));
+  private notice = el('div', 'notice');
+  private prompt = el('div', 'action-tip');
   private whiteout = el('div', 'whiteout');
   private frostout = el('div', 'frostout');
   private labelEls = new Map<number, HTMLDivElement>();
@@ -711,7 +693,8 @@ export class SeatHud {
   private device: InputSource | null = null;
 
   constructor(private onRole: (role: string) => void) {
-    this.root.append(this.labels, this.countdown, this.whiteout, this.frostout, this.bannerEl);
+    this.root.append(this.whiteout, this.frostout, this.labels, this.guide, this.timer, this.stats, this.impactEl,
+      this.rank, this.inventory, this.notice, this.prompt, this.bannerEl);
   }
 
   /** Where it sits; a device means split screen, hinting for that device. */
@@ -719,7 +702,11 @@ export class SeatHud {
     Object.assign(this.root.style, { left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
     const pad = typeof device === 'object' && device ? padsFor(device)[0] : undefined;
     const cls = `seat${device ? ' split' : ''}${device === 'keys' ? ' kb' : ''}${typeof device === 'object' && device ? ' pad' : ''}${pad && NINTENDO.test(pad.id) ? ' nin' : ''}`;
-    if (this.root.className !== cls) { this.root.className = cls; this.lastHud = ''; }
+    if (this.root.dataset.layout !== cls) {
+      this.root.dataset.layout = cls;
+      this.root.className = cls;
+      this.lastHud = '';
+    }
     this.device = device;
   }
 
@@ -731,43 +718,85 @@ export class SeatHud {
 
   updateHud(s: HudState): void {
     const pid = this.padId();
-    const key = JSON.stringify({ ...s, timeLeft: Math.ceil(s.timeLeft), frozen: s.frozen > 0, blind: 0, respawn: Math.ceil(s.respawn * 10), pid, binds: bindsVersion() });
-    // Overlays update every frame; the rest only when something visible changed
-    const taggerWaiting = s.phase === 'start' && s.role === 'tagger' && s.alive;
-    this.countdown.classList.toggle('on', taggerWaiting);
-    if (taggerWaiting) {
-      (this.countdown.firstChild as HTMLElement).textContent = String(Math.max(1, Math.ceil(s.timeLeft)));
-      (this.countdown.lastChild as HTMLElement).textContent = 'FROZEN… GET READY';
-    }
-    this.whiteout.style.opacity = String(Math.min(1, s.blind / 1.6));
+    const tag = s.role === 'tagger';
+    this.root.classList.toggle('hunting', tag);
+    const me = s.scores.find(p => p.id === s.id);
+    const t = Math.max(0, Math.ceil(s.timeLeft));
+    const key = [s.role, pid, bindsVersion(), ...s.kit].join();
+    this.whiteout.style.opacity = String(Math.min(0.65, s.blind * 0.65));
     this.frostout.style.opacity = s.frozen > 0 ? '1' : '0';
-    if (key === this.lastHud) return;
-    this.lastHud = key;
+    if (key !== this.lastHud) {
+      this.lastHud = key;
+      this.onRole(s.role.toUpperCase());
 
-    for (const old of this.root.querySelectorAll('.dyn')) old.remove();
-    const t = Math.ceil(s.timeLeft);
-    const timeStr = s.phase === 'start' ? `RUN ${t}` : s.phase === 'end' ? '—' : `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
-    const timer = el('div', `dyn timer ${s.phase === 'start' ? 'start' : ''} ${s.phase === 'chase' && t <= 15 ? 'low' : ''}`, timeStr);
-    const pips = (role: Role) => s.teams.filter(p => p.role === role)
-      .map(p => `<div class="pip ${p.alive ? '' : 'dead'}" style="background:${role === 'runner' ? 'var(--teal)' : 'var(--red)'}"></div>`).join('');
-    this.onRole(s.role.toUpperCase()); // no badge (the YOU tag is team-coloured); tests read this
-    this.root.append(timer);
-    this.root.append(el('div', 'dyn teams', `<div class="team">${pips('runner')}</div><div class="team">${pips('tagger')}</div>`));
-    if (s.mode === 'dm') {
-      if (!s.alive && s.respawn > 0) this.root.append(el('div', 'dyn respawn', `Back in ${s.respawn.toFixed(1)}…`));
+      const binding = (a: PadAction) => hint(keyAction(a), padAction(a, pid));
+      this.inventory.innerHTML = (tag ? `<div class="hint-key">${binding('first')} Tag</div>` :
+        s.kit.map((k, i) => `<div class="slot" style="${tint(k)}">
+          <div class="item-icon">${sticker(k)}<span class="cool"></span></div>
+          <div class="slot-name">${binding(SLOTS[i])} ${ITEMS[k].name}</div></div>`).join(''))
+        + `<div class="hint-key jump-key">${binding('jump')} Jump</div>`;
     }
-    if (s.alive && s.role === 'runner') {
-      const inv = el('div', 'dyn inv', NADE_KINDS.map(k => `
-        <div class="slot ${s.nades[k] ? '' : 'empty'}">${hint(keyAction(k), padAction(k, pid))}
-          <div class="ic" style="background:${NADE_CSS[k]}"></div><div class="lb">${NADE_LABEL[k]} ×${s.nades[k]}</div></div>`).join(''));
-      this.root.append(inv);
-      this.root.append(el('div', 'dyn keys outlined', hint(`${keyAction('flash')} flash · ${keyAction('frost')} frost (hold, let go to throw)<br>${keyAction('jump')} jump · <kbd>Tab</kbd> scores · <kbd>Esc</kbd> menu`,
-        `${padAction('flash', pid)} flash · ${padAction('frost', pid)} frost (hold, let go to throw)<br>${padAction('jump', pid)} jump · ${PAD_SCORES} scores · ${PAD_MENU} menu`)));
-    } else if (s.alive && s.role === 'tagger') {
-      this.root.append(el('div', 'dyn keys outlined', hint(`${keyAction('flash')} slash<br>${keyAction('jump')} jump · <kbd>Tab</kbd> scores · <kbd>Esc</kbd> menu`,
-        `${padAction('flash', pid)} slash<br>${padAction('jump', pid)} jump · ${PAD_SCORES} scores · ${PAD_MENU} menu`)));
+    const display = (node: HTMLElement, html: string) => {
+      if (node.dataset.value !== html) { node.dataset.value = html; node.innerHTML = html; }
+    };
+    this.timer.classList.toggle('low', s.phase === 'chase' && t <= 10);
+    display(this.timer, `<b>${tag ? 'Chase' : 'Run'} · ${s.half}/2</b>${s.phase === 'chase' ? clock(t) : s.phase === 'start' ? '0:0' + t : '0:00'}`);
+    if (me) {
+      const byTags = (a: Score, b: Score) => b.tags - a.tags;
+      const leader = [...s.scores].sort(tag ? byTags : compareScores)[0];
+      const compare = tag ? byTags : compareScores;
+      const rank = s.scores.filter(p => compare(p, me) < 0).length + 1;
+      const tied = s.scores.some(p => p !== me && compare(p, me) === 0);
+      const gap = leader.best - me.best;
+      const progress = !tag && gap > 0 ? ' · ' + (gap < 6 ? finishTime(gap) : seconds(gap)) + ' back' : '';
+      this.rank.classList.toggle('ahead', rank === 1 && !tied && s.scores.length > 1);
+      display(this.stats, tag
+        ? `<b>${me.tags} ${me.tags === 1 ? 'tag' : 'tags'}</b><span>${s.scores.length > 1 ? 'Crew · ' + s.scores.reduce((n, r) => n + r.tags, 0) : 'Close in to tag'}</span>`
+        : `<b>${seconds(me.life)} <small>${s.alive ? 'alive' : 'last run'}</small></b><span>Best ${seconds(me.best)} · Total ${seconds(me.total)}</span>`);
+      display(this.rank, s.scores.length > 1 ? `<b>${icon('crown')} ${esc(leader.name)} · ${tag ? leader.tags : seconds(leader.best)}</b>
+        <span>${tied ? 'Tied' : rank === 1 ? 'You lead' : 'You'} · #${rank} of ${s.scores.length}${progress}</span>` :
+        `<b>${tag ? (s.threats === 1 ? '1 runner' : s.threats + ' runners') : me.drops + (me.drops === 1 ? ' drop' : ' drops')}</b><span>${tag ? 'In view' : s.threats + ' in view'}</span>`);
     }
-    if (s.spectating) this.root.append(el('div', 'dyn spect', `Watching ${esc(s.spectating)}<span class="kb"> · ${hint(keyAction('flash'), padAction('flash', pid))} next</span>`));
+    this.inventory.style.visibility = s.alive ? '' : 'hidden';
+    this.inventory.querySelectorAll<HTMLElement>('.slot').forEach((el, i) => {
+      const cd = s.cooldowns[i];
+      el.classList.toggle('aiming', s.aimSlot === i);
+      el.classList.toggle('charging', cd > 0);
+      if (cd) {
+        const val = cd / TICK_RATE;
+        el.style.setProperty('--cd', (val / ITEMS[s.kit[i]].cooldown * 360) + 'deg');
+        display(el.querySelector('.cool')!, val < 1 ? remaining(val) : String(Math.ceil(val)));
+      }
+    });
+    display(this.notice, !s.alive && s.respawn > 0 ? 'Back in ' + remaining(s.respawn) + 's'
+      : s.alive && s.frozen > 0 ? 'Frozen · ' + remaining(s.frozen) + 's' : '');
+    // Put instructions by the controls, only at the moment they help.
+    const tip = () => {
+      if (!s.alive || s.frozen > 0 || s.phase === 'end') return '';
+      if (s.aimSlot >= 0) return 'Release to throw';
+      if (s.climbHint === 'hang') return 'Jump sideways to break away';
+      if (s.climbHint === 'grab') return 'Push up to climb';
+      if (s.climbHint === 'bounce') return 'Jump for a big bounce';
+      if (s.hop > 1) return 'Hop +' + Math.round((s.hop - 1) * 100) + '% speed';
+      if (s.phase !== 'start') return '';
+      if (tag) return 'Jump again as you land to build speed';
+      const throwable = s.kit.find(k => ITEMS[k].style === 'throw');
+      return throwable ? ITEMS[throwable].name + ' · Tap to drop behind or hold to aim' : 'Use all three items. Each recharges separately.';
+    };
+    display(this.prompt, tip());
+  }
+
+  pointAt(x: number, y: number, angle: number, show: boolean): void {
+    this.guide.hidden = !show;
+    if (show) this.guide.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%) rotate(${angle}rad)`;
+  }
+
+  /** Confirm a hit even if the trap or throw has already gone out of view. */
+  impact(kind: ItemId, count: number): void {
+    const note = el('div', '', `${sticker(kind)} ${ITEMS[kind].name} · ${count} ${count === 1 ? 'hit' : 'hits'}`);
+    note.style.cssText = tint(kind);
+    this.impactEl.replaceChildren(note);
+    setTimeout(() => note.remove(), 1000);
   }
 
   banner(big: string, sub = '', color = '#ffd23f', ms = 1800): void {
@@ -788,6 +817,7 @@ export class SeatHud {
     }
     const html = `<span class="tagp" style="background:${color};border-color:${color}${ring ? `;outline:3px solid ${ring}` : ''}">${esc(text)}</span>`;
     if (e.dataset.h !== html) { e.innerHTML = html; e.dataset.h = html; }
+    e.style.zIndex = text === 'YOU' ? '1' : '';
     e.style.left = `${x}px`;
     e.style.top = `${y}px`;
     e.style.display = 'block';
@@ -820,16 +850,11 @@ function bindVolume(root: HTMLElement, rerender: () => void): void {
   }
 }
 
-function modeButtons(mode: GameMode): string {
-  return `<button data-m="tag" class="${mode === 'tag' ? 'on' : ''}">TAG</button>`
-    + `<button data-m="dm" class="dm ${mode === 'dm' ? 'on' : ''}">DEATHMATCH</button>`;
-}
-
-function titleHint(mode: GameMode): string {
-  const how = mode === 'dm' ? 'Tag a runner to swap sides' : 'Taggers slash · runners escape';
-  const pid = hintPadId();
-  return `<div class="rule">${how}</div><span class="kb">${hint(`<kbd>WASD</kbd> move · ${keyAction('jump')} jump · ${keyAction('flash')} slash / flash · ${keyAction('frost')} frost`,
-    `stick move · ${padAction('jump', pid)} jump · ${padAction('flash', pid)} slash / flash · ${padAction('frost', pid)} frost`)}</span>`;
+function table(standings: Standing[], mine: number[]): string {
+  return `<table><tr><th>Toy</th><th>Best run</th><th>Total alive</th><th>Tags</th><th>Drops</th></tr>
+    ${[...standings].sort(compareScores).map(s => `<tr class="${mine.includes(s.id) ? 'me' : ''}">
+    <td><img src="${portrait(s.character)}" alt=""/> ${esc(s.name)}</td><td>${finishTime(s.best)}</td>
+    <td>${finishTime(s.total)}</td><td>${s.tags}</td><td>${s.drops}</td></tr>`).join('')}</table>`;
 }
 
 /** A pad button: Xbox label, and the Nintendo one for the same spot. */
@@ -857,9 +882,9 @@ function deviceTitle(src: InputSource): string {
 
 /** A seat's device, for its lobby card. */
 function deviceLabel(src: InputSource): string {
-  if (src === 'keys') return '⌨ KEYBOARD';
+  if (src === 'keys') return 'Keyboard';
   const pad = padsFor(src)[0];
-  return pad ? `🎮 PAD ${pad.index + 1}` : '🎮 not connected';
+  return pad ? `Pad ${pad.index + 1}` : 'Disconnected';
 }
 
 /** "8BitDo Pro 2 (STANDARD GAMEPAD Vendor: 2dc8)" → "8BitDo Pro 2". */
@@ -868,9 +893,7 @@ function padName(id: string): string {
 }
 
 
-const ACTION_LABEL: Record<PadAction, string> = { jump: 'Jump', flash: 'Slash / flash', frost: 'Slash / frost' };
-const PAD_SCORES = padKey('Select', '−');
-const PAD_MENU = padKey('Start', '+');
+const ACTION_LABEL: Record<PadAction, string> = { jump: 'Jump', first: 'Tag / item 1', second: 'Tag / item 2', third: 'Tag / item 3' };
 
 /** Keyboard and gamepad versions of a hint; CSS shows the one in use. */
 function hint(keys: string, pad: string): string {

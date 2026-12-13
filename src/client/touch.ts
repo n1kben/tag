@@ -1,12 +1,13 @@
 // On-screen controls for phones and tablets: a floating stick anywhere on the left half, buttons
-// bottom-right (jump + flash/frost for runners, jump + slash for taggers, "next" when spectating).
+// bottom-right (jump + 3 items for runners or a single tag for chasers).
 // They show up once a finger touches the screen and hide again on a key press or gamepad input.
 // Also: fullscreen on the first menu tap (Android, iPad; iPhone Safari can't, use Add to Home Screen).
-import { BTN_ACTION, BTN_FLASH, BTN_FROST, BTN_JUMP, type Role } from '../shared/sim';
-import type { NadeKind } from '../shared/constants';
+import { BTN_ACTION, BTN_JUMP, type Role } from '../shared/sim';
+import { ITEMS, SLOT_BUTTONS, type Loadout } from '../shared/items';
+import { TICK_RATE } from '../shared/constants';
 import { cycleQuiet, quietIcon } from './audio';
 
-export interface TouchHud { role: Role; alive: boolean; nades: Record<NadeKind, number>; spectating: boolean }
+export interface TouchHud { role: Role; alive: boolean; kit: Loadout; cooldowns: number[] }
 
 const STICK_R = 56; // px the knob travels; full speed at 85% of it
 const DEADZONE = 0.12;
@@ -36,7 +37,8 @@ html.touch .tpad.on { display: block; }
 .tpad .jump.down { box-shadow: 0 2px 0 #14a88b; }
 .tpad .a1 { right: 120px; bottom: 6px; width: 86px; height: 86px; background: #fff2a8; }
 .tpad .a1.slash { right: 116px; bottom: 0; width: 104px; height: 104px; background: var(--red, #ef767a); color: #fff; box-shadow: 0 6px 0 #b04a4e, 0 10px 20px rgba(59,42,92,0.2); font-size: 20px; }
-.tpad .a1.next { background: #fff; }
+.tpad .a3 { right: 107px; bottom: 106px; width: 82px; height: 82px; }
+.tpad .tb { text-align:center; font-size:15px; }
 .tpad .a2 { right: 10px; bottom: 120px; width: 86px; height: 86px; background: #8fe3ff; }
 .tpad .menu { position: absolute; left: calc(12px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); display: flex; gap: 8px; pointer-events: none; }
 .tpad .menu .tb { position: static; width: 46px; height: 46px; font-size: 20px; box-shadow: 0 4px 0 #c3b8e6; }
@@ -51,16 +53,18 @@ root.innerHTML = `
     <div class="tb jump" data-b="jump">JUMP</div>
     <div class="tb a1" data-b="a1"></div>
     <div class="tb a2" data-b="a2"></div>
+    <div class="tb a3" data-b="a3"></div>
   </div>
   <div class="menu"><div class="tb" data-b="pause">☰</div><div class="tb" data-b="board">🏆</div><div class="tb" data-b="mute">${quietIcon()}</div></div>`;
 const zone = root.querySelector<HTMLElement>('.zone')!;
 const base = root.querySelector<HTMLElement>('.base')!;
 const knob = root.querySelector<HTMLElement>('.knob')!;
 const btn = (b: string) => root.querySelector<HTMLElement>(`[data-b=${b}]`)!;
-const a1 = btn('a1'), a2 = btn('a2'), jump = btn('jump'), mute = btn('mute');
+const a1 = btn('a1'), a2 = btn('a2'), a3 = btn('a3'), jump = btn('jump'), mute = btn('mute');
 
 let stick: { id: number; ox: number; oy: number; x: number; y: number } | null = null;
 const held = new Map<number, string>(); // pointerId → button
+const taps = new Set<string>();
 let lastHud = '';
 
 function setTouch(on: boolean): void {
@@ -118,6 +122,7 @@ for (const el of root.querySelectorAll<HTMLElement>('.tb')) {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
     held.set(e.pointerId, b);
+    taps.add(b);
     el.classList.add('down');
     if (b === 'mute') mute.textContent = cycleQuiet();
     if (b === 'pause') onMenu?.();
@@ -142,7 +147,7 @@ export function onTouchMenu(cb: () => void): void {
 
 /** Buttons and stick as sim input, or null when no finger is on the controls. */
 export function readTouch(): { mx: number; mz: number; b: number } | null {
-  if (!root.classList.contains('on') || (!stick && held.size === 0)) return null;
+  if (!root.classList.contains('on') || (!stick && held.size === 0 && !taps.size)) return null;
   let mx = 0, mz = 0, b = 0;
   if (stick) {
     const d = Math.hypot(stick.x, stick.y) / (STICK_R * 0.85);
@@ -151,9 +156,9 @@ export function readTouch(): { mx: number; mz: number; b: number } | null {
       mx = stick.x * k; mz = stick.y * k; // screen right = +x, screen down = +z (toward the camera)
     }
   }
-  if (isHeld('jump')) b |= BTN_JUMP;
-  if (isHeld('a1')) b |= BTN_ACTION | BTN_FLASH;
-  if (isHeld('a2')) b |= BTN_ACTION | BTN_FROST;
+  if (isHeld('jump') || taps.has('jump')) b |= BTN_JUMP;
+  for (let i = 0; i < 3; i++) if (isHeld('a' + (i + 1)) || taps.has('a' + (i + 1))) b |= BTN_ACTION | SLOT_BUTTONS[i];
+  taps.clear();
   return { mx, mz, b };
 }
 
@@ -163,21 +168,26 @@ export function touchBoardHeld(): boolean {
 
 /** Called every frame: null outside a match hides the controls. */
 export function updateTouch(s: TouchHud | null): void {
-  const key = s ? JSON.stringify(s) : '';
+  const key = s ? [s.alive, s.role, ...s.kit, ...s.cooldowns.map(cd => Math.ceil(cd / TICK_RATE))].join() : '';
   if (key === lastHud) return;
   lastHud = key;
   const wasOn = root.classList.contains('on');
   root.classList.toggle('on', !!s);
   if (s && !wasOn) restStick();
-  if (!s) { held.clear(); restStick(); for (const el of root.querySelectorAll('.down')) el.classList.remove('down'); return; }
+  if (!s) { taps.clear(); held.clear(); restStick(); for (const el of root.querySelectorAll('.down')) el.classList.remove('down'); return; }
   const runner = s.alive && s.role === 'runner', tagger = s.alive && s.role === 'tagger';
   zone.style.display = s.alive ? '' : 'none';
   if (!s.alive) restStick();
   jump.classList.toggle('off', !s.alive);
-  a1.className = `tb a1 ${isHeld('a1') ? 'down' : ''} ${tagger ? 'slash' : ''} ${s.spectating && !s.alive ? 'next' : ''} ${runner && !s.nades.flash ? 'empty' : ''} ${!s.alive && !s.spectating ? 'off' : ''}`;
-  a1.innerHTML = runner ? `FLASH<span class="n">×${s.nades.flash}</span>` : tagger ? 'SLASH' : 'NEXT';
-  a2.className = `tb a2 ${isHeld('a2') ? 'down' : ''} ${runner ? '' : 'off'} ${runner && !s.nades.frost ? 'empty' : ''}`;
-  a2.innerHTML = `FROST<span class="n">×${s.nades.frost}</span>`;
+  for (const [i, el] of [a1, a2, a3].entries()) {
+    const item = ITEMS[s.kit[i]];
+    const cd = Math.ceil(s.cooldowns[i] / TICK_RATE);
+    el.classList.toggle('empty', runner && cd > 0);
+    el.classList.toggle('off', !runner && !(tagger && i === 0));
+    el.classList.toggle('slash', tagger && i === 0);
+    el.style.background = tagger ? '' : '#' + item.color.toString(16).padStart(6, '0');
+    el.innerHTML = tagger ? 'TAG' : item.name.toUpperCase() + (cd ? '<span class="n">' + cd + 's</span>' : '');
+  }
   for (const [id, b] of held) if (root.querySelector(`[data-b=${b}]`)!.classList.contains('off')) held.delete(id);
 }
 

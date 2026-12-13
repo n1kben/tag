@@ -1,3 +1,4 @@
+import { DEFAULT_LOADOUT } from '../src/shared/items';
 // Slash checks through the real server tick (Enter press → lunge → hit test):
 // how close you must be on open roof, and that walls/obstacles block it.
 // Run: npx tsx scripts/check-slash.ts
@@ -11,13 +12,12 @@ const check = (ok: boolean, what: string) => { console.log(`${ok ? 'PASS' : 'FAI
 
 /** Tagger at (ax, az) facing +x/+z towards a runner at (tx, tz); press Enter once; did it hit? */
 function slash(ax: number, az: number, tx: number, tz: number): boolean {
-  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, ready: true, bot: false }));
-  const m = new Match({ send() {}, onMatchEnd() {} }, roster, 'tag');
-  const I = m as unknown as { startRound(first: boolean): void; step(): void; phase: string; timeLeft: number };
-  I.startRound(true);
+  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, kit: DEFAULT_LOADOUT, ready: true, bot: false }));
+  const m = new Match({ send() {}, onMatchEnd() {} }, roster);
+  m.startHalf(1);
   const [s, h] = m.players as MPlayer[];
   s.role = 'tagger'; h.role = 'runner';
-  I.phase = 'chase'; I.timeLeft = 100;
+  m.phase = 'chase'; m.timeLeft = 100;
   for (const [p, x, z] of [[s, ax, az], [h, tx, tz]] as const) {
     p.body.x = x; p.body.z = z; p.body.y = FULL_MAP.heightAt(x, z); p.body.vx = p.body.vz = p.body.vy = 0; p.body.grounded = true;
   }
@@ -27,7 +27,7 @@ function slash(ax: number, az: number, tx: number, tz: number): boolean {
   // One input per tick like a real client (the server drops backlog): Enter on the first tick
   for (let i = 1; i <= 20; i++) {
     m.pushInput(1, i, { mx: (dx / l) * 0.01, mz: (dz / l) * 0.01, b: i === 1 ? BTN_ACTION : 0 });
-    I.step();
+    m.step();
   }
   return !h.alive; // one hit kills: a landed slash leaves them dead, not hurt
 }
@@ -50,8 +50,8 @@ for (const kind of ['wall', 'hedge', 'duct', 'crate', 'hut'] as const) {
   check(!slash(ax, az, tx, tz), `${kind} (${p.h}u tall) between you blocks the slash`);
 }
 // 3) Cooldown (in the shared sim, so client prediction and server agree): a second swing is
-//    blocked 0.2s after the first and allowed 0.35s after
-for (const [gap, want] of [[12, 1], [21, 2]] as const) {
+//    blocked 0.2s after the first and allowed 0.40s after
+for (const [gap, want] of [[12, 1], [24, 2]] as const) {
   const b = newBody(FULL_MAP, -2, -3);
   const st = { role: 'tagger' as const, frozen: false, chilled: false, locked: false };
   let swings = 0;

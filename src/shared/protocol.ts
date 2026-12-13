@@ -1,106 +1,118 @@
 import type { Body, Role } from './sim';
-import type { NadeKind } from './constants';
+import type { ItemId, Loadout, Point } from './items';
 
 export type Phase = 'start' | 'chase' | 'end';
-export type GameMode = 'tag' | 'dm'; // Tag (tag) or free-for-all Deathmatch
+export type Half = 1 | 2;
 
-// ── Client → Server ───────────────────────────────────────────────────────
 export type ClientMessage =
-  | { type: 'create_room'; practice?: boolean; mode?: GameMode; bots?: number } // bots: the lobby starts with that many
-  | { type: 'mode'; mode: GameMode }
-  | { type: 'join_room'; roomId: string }
-  | { type: 'profile'; name?: string; character?: number }
+  | { type: 'create_room'; practice?: boolean; bots?: number; kit?: Loadout }
+  | { type: 'join_room'; roomId: string; kit?: Loadout }
+  | { type: 'profile'; name?: string; character?: number; kit?: Loadout }
   | { type: 'ready' }
   | { type: 'add_bot' }
   | { type: 'remove_bot' }
   | { type: 'leave' }
   | { type: 'ping'; t: number }
-  // One message per 60Hz client tick, each run exactly once, in order. v = the server tick
-  // the client was showing everyone else at (for lag-compensated slashes)
   | { type: 'input'; seq: number; mx: number; mz: number; b: number; v?: number }
-  // UDP (WebRTC data channel) setup, signalled over the WebSocket; see src/server/rtc.ts
   | { type: 'rtc_start' }
+  | { type: 'rtc_stop' }
   | { type: 'rtc_answer'; sdp: string }
   | { type: 'rtc_ice'; candidate: string; mid: string };
 
-// ── Server → Client ───────────────────────────────────────────────────────
 export interface LobbyPlayer {
   id: number;
   name: string;
   character: number;
   ready: boolean;
   bot: boolean;
+  kit: Loadout;
 }
 
-export interface Standing {
+// Times are integer simulation ticks. The same ordering drives HUD, board and results.
+export interface Score {
   id: number;
+  best: number;
+  total: number;
+  life: number;
+  tags: number;
+  drops: number;
+  combo: number;
+}
+
+export interface Standing extends Score {
   name: string;
   character: number;
-  score: number;
-  kills: number;
-  survived: number;
 }
 
-/** A player as other clients see it. */
-export interface NetPlayer {
+export function compareScores(a: Score, b: Score): number {
+  return b.best - a.best || b.total - a.total || b.tags - a.tags || b.drops - a.drops;
+}
+
+export function emptyScore(id: number): Score {
+  return { id, best: 0, total: 0, life: 0, tags: 0, drops: 0, combo: 0 };
+}
+
+export interface NetPlayer extends Point {
   id: number;
-  x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
-  f: number; // facing
+  f: number;
   hp: number;
   alive: boolean;
   role: Role;
-  frozen: number; // seconds left
+  frozen: number;
   chilled: number;
-  lunge: number; // >0 while slashing (drives the slash anim)
-  aiming: number; // runner grenade charge 0..1 (0 = not aiming)
-  nade: NadeKind | null; // grenade in hand while aiming
-  prot: boolean; // spawn protection (deathmatch): blinks, can't be hurt
-  stun: number; // seconds left dizzy from a head stomp
+  lunge: number;
+  aiming: number;
+  item: ItemId | null;
+  prot: boolean;
+  guard: boolean;
+  rush: boolean;
+  windup: boolean;
+  climbing: boolean;
+  stun: number;
 }
 
-export interface NetProjectile {
+export interface NetProjectile extends Point {
   id: number;
-  kind: NadeKind;
-  x: number; y: number; z: number;
+  kind: ItemId;
+  field: boolean;
   owner: number;
 }
 
 export interface Snapshot {
   type: 'snap';
+  matchId: number;
+  half: Half;
   tick: number;
   phase: Phase;
   timeLeft: number;
-  ack: number; // last input seq processed for the receiver
-  me: (Body & { hp: number; alive: boolean; role: Role; frozen: number; chilled: number; blind: number; nades: Record<NadeKind, number>; respawn: number; stun: number }) | null;
+  ack: number;
+  me: (Body & { hp: number; alive: boolean; role: Role; frozen: number; chilled: number; blind: number; kit: Loadout; respawn: number; stun: number }) | null;
   players: NetPlayer[];
   projectiles: NetProjectile[];
-  scores: { id: number; score: number; kills: number }[]; // live points, for the HUD and Tab board
-  planks: number[]; // per map.bridges: 0 solid, 1 cracking, 2 collapsed
+  scores: Score[];
+  planks: number[];
 }
 
 export type KillCause = 'stab' | 'fall' | 'void';
+export type Trick = 'Ice drop' | 'Shatter' | 'Edge block' | 'Plank bait' | 'Fake-out' | 'Stomp' | 'Parry' | 'Air combo' | 'Knockout';
 
 export type GameEvent =
   | { k: 'stab'; by: number }
   | { k: 'hurt'; id: number; hp: number; cause: 'stab' | 'fall' }
-  | { k: 'kill'; id: number; by: number | null; cause: KillCause; x: number; y: number; z: number; dx: number; dz: number }
-  | { k: 'throw'; by: number; kind: NadeKind }
-  | { k: 'det'; kind: NadeKind; x: number; y: number; z: number; hits: number[]; frozen: number[] }
-  | { k: 'bounce'; x: number; y: number; z: number }
-  | { k: 'spawn'; id: number; x: number; y: number; z: number }
-  | { k: 'stomp'; by: number; id: number; x: number; y: number; z: number }
-  | { k: 'refill'; id: number; kind: NadeKind }; // a runner got a grenade back for staying alive
+  | ({ k: 'kill'; id: number; by: number | null; cause: KillCause; dx: number; dz: number; trick?: Trick; chain: number; runTicks?: number } & Point)
+  | { k: 'throw'; by: number; kind: ItemId }
+  | ({ k: 'det'; by: number; kind: ItemId; hits: number[]; combo?: Trick; shattered?: number[] } & Point)
+  | ({ k: 'spawn'; id: number } & Point)
+  | ({ k: 'stomp'; by: number; id: number } & Point);
 
 export type ServerMessage =
   | { type: 'welcome'; roomId: string; playerId: number; practice: boolean }
-  | { type: 'lobby'; players: LobbyPlayer[]; inMatch: boolean; mode: GameMode; lastStandings?: Standing[] }
-  | { type: 'match_start'; roster: LobbyPlayer[]; rounds: number; mode: GameMode; roofs: number[] } // roofs in play (map size)
-  | { type: 'round_start'; round: number; roles: Record<number, Role> }
-  | { type: 'round_end'; round: number; winner: Role; swap: boolean; standings: Standing[] }
+  | { type: 'lobby'; players: LobbyPlayer[]; inMatch: boolean; lastStandings?: Standing[] }
+  | { type: 'match_start'; roster: LobbyPlayer[]; matchId: number; roofs: number[] }
   | { type: 'match_end'; standings: Standing[] }
   | Snapshot
-  | { type: 'ev'; tick: number; events: GameEvent[] } // tick: when they happened (clients play them on their render clock)
+  | { type: 'ev'; tick: number; half: Half; events: GameEvent[] }
   | { type: 'error'; msg: string }
   | { type: 'pong'; t: number }
   | { type: 'rtc_offer'; sdp: string; sdpType: string }

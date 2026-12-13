@@ -1,11 +1,15 @@
-// Measures render fps of the title-screen city flyover in headless Chrome (software GL),
-// a rough proxy for scene cost. Usage: npx tsx scripts/fps.ts <url> [url2 …]
+// Measure an active practice match (or a fixed ?cam view) in headless
+// Chrome. Software GL is useful for comparisons between builds only.
+// Usage: npx tsx scripts/fps.ts <url> [url2 …]
 import { chromium } from 'playwright-core';
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 for (const url of process.argv.slice(2)) {
   const p = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  await p.goto(url, { waitUntil: 'load', timeout: 60000 });
+  const target = new URL(url);
+  if (!target.searchParams.has('cam')) target.searchParams.set('practice', '1');
+  await p.goto(target.toString(), { waitUntil: 'load', timeout: 60000 });
+  if (target.searchParams.has('practice')) await p.waitForFunction('window.__net?.state().phase === "chase"');
   await p.waitForTimeout(2500);
   // Passed as a string: tsx's injected helpers don't exist inside the page
   const fps = await p.evaluate<number>(`new Promise(res => {

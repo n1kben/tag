@@ -2,7 +2,7 @@
 // (scripts/net-bench.ts) run the same code: fixed-step prediction + reconciliation for the
 // local player, a snapshot buffer and render clock for everyone else, and the numbers that
 // say how it's going (corrections, starved render time, snapshot gaps).
-import { stepBody, type Body, type Dyn, type Input, type Status } from '../shared/sim';
+import { copyBody, stepBody, type Body, type Dyn, type Input, type Status } from '../shared/sim';
 import type { GameMap } from '../shared/map';
 import type { GameEvent, NetPlayer, Snapshot } from '../shared/protocol';
 import { TICK_DT, TICK_RATE, SNAPSHOT_EVERY } from '../shared/constants';
@@ -15,11 +15,12 @@ export type ViewPlayer = NetPlayer & { visible: boolean };
 // snapshot interval plus however late snapshots tend to arrive (90th percentile over the last
 // few seconds), so there's nearly always a newer snapshot to blend towards. Smooth network:
 // ~50ms. Bumpy: more, but only as much as it needs.
-const MIN_DELAY = SNAPSHOT_EVERY + 1, MAX_DELAY = 20;
+// Cap the buffer at ~117ms. A TCP retransmit can otherwise push the view
+// outside the server's rewind window for seconds after the stall has ended.
+const MIN_DELAY = SNAPSHOT_EVERY + 1, MAX_DELAY = 7;
 const LATE_WINDOW = 90; // snapshots (~3s) of lateness samples
-const EXTRAPOLATE_TICKS = 6; // a late snapshot: keep others moving along their velocity this long
+const EXTRAPOLATE_TICKS = 10; // only the remote visuals coast, never collision or tag tests
 const EVENT_MAX_WAIT = 400; // ms: play an event anyway if the render clock hasn't reached it by then
-const BODY_KEYS: (keyof Body)[] = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'facing', 'grounded', 'airTime', 'groundTime', 'jumpBuf', 'rising', 'attackCd', 'lunge', 'prevB', 'onHead', 'hop'];
 
 /** Running totals; read (and reset) by the netgraph and the bench. */
 export class NetStats {
@@ -65,12 +66,20 @@ export class ClientNet {
 
   /** New round / match: drop everything tied to the old one. */
   reset(): void {
-    this.latest = null;
+    this.clockOff = NaN;
+    this.late = [];
+    this.renderTick = 0;
+    this.delay = 6;
     this.newRound();
   }
 
   /** A round starts: bodies teleport to spawns and old events are moot. */
   newRound(): void {
+    this.latest = null;
+    this.err = { x: 0, y: 0, z: 0 };
+    this.deadAt = 0;
+    this.deathShown = false;
+    this.stats.lastAt = 0;
     this.pred = null;
     this.pending = [];
     this.buffer = [];
@@ -108,27 +117,31 @@ export class ClientNet {
     return out;
   }
 
-  myStatus(): Status | null {
+  myStatus(ahead = 0): Status | null {
     const me = this.latest?.me;
     if (!me) return null;
+    const elapsed = ahead * TICK_DT;
     return {
-      role: me.role,
-      frozen: me.frozen > 0 || me.stun > 0, // frozen solid or dizzy from a stomp
-      chilled: me.chilled > 0,
-      locked: !me.alive || this.latest!.phase === 'end' || (this.latest!.phase === 'start' && me.role === 'tagger'),
+      role: me.role, kit: me.kit,
+      frozen: me.frozen > elapsed || me.stun > elapsed,
+      chilled: me.chilled > elapsed,
+      locked: !me.alive || this.latest!.phase !== 'chase',
     };
   }
 
-  /** Other players (solid, with heads) and collapsed planks, as the server saw them in a snapshot. */
+  /** Collide with the latest confirmed bodies. Extrapolating velocities through
+   * sharp turns and landings can invent a block and knock the player off a ledge. */
   dynFrom(s: Snapshot): Dyn {
     return {
-      bodies: s.players.filter(p => p.id !== this.myId && p.alive).map(p => ({ id: p.id, x: p.x, y: p.y, z: p.z, role: p.role })),
+      bodies: s.players.filter(p => p.id !== this.myId && p.alive)
+        .map(p => ({ id: p.id, role: p.role, x: p.x, y: p.y, z: p.z })),
       broken: new Set(s.planks.flatMap((st, i) => (st === 2 ? [i] : []))),
     };
   }
 
   onSnapshot(s: Snapshot, now: number): void {
-    if (s.tick <= (this.buffer.at(-1)?.tick ?? -1)) return; // out of order / duplicate
+    if (this.latest && (s.matchId !== this.latest.matchId || s.tick <= this.latest.tick)) return;
+    if (this.latest && this.latest.half !== s.half) this.newRound();
     const st = this.stats;
     st.snaps++;
     if (st.lastAt) {
@@ -162,13 +175,15 @@ export class ClientNet {
     if (!me) return;
     // Dead on the server, but our death hasn't played yet: hold still where we are until it does
     if (!me.alive && this.deathPending()) return;
-    const server = {} as Body;
-    for (const k of BODY_KEYS) (server as unknown as Record<string, unknown>)[k] = me[k];
+    const server = copyBody(me);
     this.pending = this.pending.filter(p => p.seq > s.ack);
-    const status = this.myStatus()!;
-    // The server doesn't step bodies at round end or when dead; neither do we
-    const dyn = this.dynFrom(s);
-    if (me.alive && s.phase !== 'end') for (const p of this.pending) stepBody(this.map, server, p.input, status, TICK_DT, dyn);
+    // Replaying the same ticks as predict() includes thawing on the right tick.
+    if (me.alive && s.phase !== 'end') {
+      const dyn = this.dynFrom(s);
+      for (let i = 0; i < this.pending.length; i++) {
+        stepBody(this.map, server, this.pending[i].input, this.myStatus(i + 1)!, TICK_DT, dyn);
+      }
+    }
     if (this.pred && me.alive && wasAlive) { // (a respawn isn't a correction)
       const dx = this.pred.x - server.x, dy = this.pred.y - server.y, dz = this.pred.z - server.z;
       const d = Math.hypot(dx, dy, dz);
@@ -178,7 +193,8 @@ export class ClientNet {
       if (d < 3) { this.err.x += dx; this.err.y += dy; this.err.z += dz; } else this.err = { x: 0, y: 0, z: 0 };
     }
     // Keep the in-between-ticks blend on the corrected path (the jump itself is in err)
-    if (this.pred) { this.prev.x += server.x - this.pred.x; this.prev.y += server.y - this.pred.y; this.prev.z += server.z - this.pred.z; }
+    if (!wasAlive) this.err = { x: 0, y: 0, z: 0 };
+    if (this.pred && wasAlive) { this.prev.x += server.x - this.pred.x; this.prev.y += server.y - this.pred.y; this.prev.z += server.z - this.pred.z; }
     else this.prev = { x: server.x, y: server.y, z: server.z };
     this.pred = server;
   }
@@ -188,7 +204,8 @@ export class ClientNet {
    * Returns the message to send and the sim events (null before the first snapshot).
    */
   predict(raw: Input): { msg: { type: 'input'; seq: number; mx: number; mz: number; b: number; v: number }; ev: ReturnType<typeof stepBody> } | null {
-    const st = this.myStatus();
+    const ahead = this.pending.length + 1;
+    const st = this.myStatus(ahead);
     const latest = this.latest, pred = this.pred;
     if (!latest || !pred || !st) return null;
     const input = quantizeInput(raw); // exactly what the server will run
@@ -199,7 +216,7 @@ export class ClientNet {
     if (this.pending.length > 120) this.pending.shift();
     const frozenScene = latest.phase === 'end' || !latest.me?.alive;
     const ev = frozenScene
-      ? { jumped: false, landed: 0, lunged: false, pressed: input.b & ~pred.prevB, released: 0, stomped: null }
+      ? { jumped: false, landed: 0, lunged: false, pressed: input.b & ~pred.prevB, released: 0, used: [], bouncedOff: null, stomped: null }
       : stepBody(this.map, pred, input, st, TICK_DT, this.dynFrom(latest));
     if (frozenScene) pred.prevB = input.b;
     // v: the tick we're showing everyone else at, so the server can judge our slashes by it
@@ -258,6 +275,10 @@ export class ClientNet {
     const t = b.tick > a.tick ? Math.min(1, Math.max(0, (this.renderTick - a.tick) / (b.tick - a.tick))) : 1;
     for (const [id, pb] of b.players) {
       const pa = a.players.get(id);
+      if (pa && pa.alive !== pb.alive) {
+        out.set(id, { ...(t < 1 ? pa : pb), visible: true });
+        continue;
+      }
       if (!pa) { out.set(id, { ...pb, visible: t > 0.5 }); continue; }
       out.set(id, {
         ...pb,

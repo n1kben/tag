@@ -1,3 +1,4 @@
+import type { ItemId } from '../shared/items';
 // Tiny WebAudio synth: Boomerang Fu-ish "pings, zaps and kung fu punch effects", no assets.
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
@@ -120,7 +121,7 @@ function applyMusic(): void {
 export function music(track: Track | null, fade = MUSIC_FADE): void {
   wanted = track;
   fadeIn = fade;
-  ac();
+  if (ctx) applyMusic();
 }
 
 // Browsers only allow audio after a gesture
@@ -178,7 +179,28 @@ export function spatial(x: number, z: number, lx: number, lz: number): { vol: nu
 }
 
 export const sfx = {
-  jump(v = 1, pan = 0) { tone(320, 620, 0.12, 'sine', 0.12 * v, 0, pan); },
+  combo(count: number) {
+    const f = 550 * 2 ** (Math.min(count, 7) / 5);
+    tone(f, f * 1.5, 0.13, 'triangle', 0.16);
+    tone(f * 1.5, f * 2, 0.16, 'sine', 0.12, 0.09);
+  },
+  item(kind: ItemId, v: number, p: number) {
+    switch (kind) {
+      case 'snare': case 'frost': return sfx.frost(v, p);
+      case 'flash': return sfx.flash(v, p);
+      case 'bubble': case 'peel': case 'spring': return sfx.boing(v, p);
+      case 'pop': case 'dive': case 'mine': return sfx.hit(v, p);
+      case 'fan': case 'gust': case 'vortex': return sfx.swish(v, p);
+      case 'spark': case 'magnet': tone(950, 120, .25, 'sawtooth', .09 * v, 0, p); break;
+      case 'guard': case 'gong':
+        tone(410, 260, .52, 'triangle', .3 * v, 0, p);
+        tone(840, 620, .35, 'sine', .16 * v, .03, p);
+        break;
+      case 'syrup': tone(320, 105, .25, 'sine', .32 * v, 0, p); break;
+      default: break;
+    }
+  },
+  jump(speed = 1) { tone(320 * speed, 620 * speed, .12, 'sine', .12); },
   land(v = 1, pan = 0) { noise(0.09, 0.18 * v, 400, 120, 1, 0, 'lowpass', pan); },
   swish(v = 1, pan = 0) { noise(0.16, 0.35 * v, 900, 4200, 2.5, 0, 'bandpass', pan); },
   hit(v = 1, pan = 0) {

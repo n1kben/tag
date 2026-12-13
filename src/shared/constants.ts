@@ -30,15 +30,15 @@ export const JUMP_BUFFER = 0.05; // a press this close before landing still coun
 // Heads: a teammate's head is a boost; a runner landing on a tagger = stomp (tagger stunned);
 // a tagger landing on a runner = bonk (knocked back, so a runner guarding an edge sends chasers into the alley)
 export const HEAD_JUMP_BOOST = 1.25; // jump velocity multiplier off a head (≈1.56× the height)
-export const STOMP_STUN = 5; // seconds the stomped player can't move
-export const STOMP_BOUNCE = 7; // upward bounce for the stomper
+export const STOMP_STUN = 0.85; // seconds the stomped player can't move
+export const STOMP_BOUNCE = 9; // upward bounce for the stomper
 export const STOMP_MIN_SPEED = 2; // falling at least this fast counts as a stomp
 export const BONK_BOUNCE = 3.5; // tagger hitting a runner's head: small hop…
-export const BONK_KNOCKBACK = 0.6; // …and sent back the way they came at this fraction of their speed
+export const BONK_KNOCKBACK = 0.72; // …and sent back the way they came at this fraction of their speed
 
 // Weak planks: crack when stood on over the gap, collapse, then get rebuilt
-export const PLANK_CRACK_TIME = 1.2;
-export const PLANK_FIX_TIME = 12;
+export const PLANK_CRACK_TIME = 0.65;
+export const PLANK_FIX_TIME = 6;
 
 // Bunny hopping, CS-style: jump again right as you land (within HOP_WINDOW on the ground) and
 // your top speed grows by HOP_GAIN per hop, up to HOP_MAX × RUN_SPEED. Stay on the ground any
@@ -54,63 +54,33 @@ export const SAFE_FALL_SPEED = Math.sqrt(2 * FALL_GRAVITY * SAFE_DROP);
 export const FATAL_FALL_SPEED = Math.sqrt(2 * FALL_GRAVITY * FATAL_DROP);
 export const KILL_Y = -6;
 
-// Health (CS 100hp; armor folded in so a front stab takes two hits)
+// Fall damage and one-touch tags
 export const MAX_HP = 100;
 
 // Tagger slash
 export const STAB_RANGE = 0.1; // gap between bodies: you have to be practically touching
 export const STAB_ARC_COS = 0.45; // ~63° half angle
 export const STAB_DAMAGE = 100; // one hit kills (Boomerang Fu): no health to whittle down
-export const STAB_COOLDOWN = 0.3; // swing again almost straight away
+export const STAB_COOLDOWN = 0.36; // swing again almost straight away
 export const LUNGE_SPEED = 5; // a small committed step-in, not a long reach
 export const LUNGE_TIME = 0.06;
 // Lag compensation: a slash is checked against where the target was on the attacker's screen,
 // at most UNLAG_MAX_TICKS back, and only if they're still within reach (plus this slack) now
-export const UNLAG_MAX_TICKS = 12; // 200ms
+// Includes interpolation and a return trip on a high-latency connection.
+export const UNLAG_MAX_TICKS = 16; // 267ms
 export const UNLAG_NOW_SLACK = 1.2;
 export const STAB_HEIGHT = 0.4; // the blade's line: anything taller in between (even a low wall) blocks it
 
-// ── Grenades: runner kit, tune here ────────────────────────────────────────
-// Flash a tagger right before they jump; frost them mid-air so they drop into the mist.
-export type NadeKind = 'flash' | 'frost';
-export const NADE_KINDS: NadeKind[] = ['flash', 'frost'];
-export const NADE_LOADOUT: Record<NadeKind, number> = { flash: 10, frost: 5 }; // per round
-// Staying alive pays: a runner missing grenades gets one back after this many seconds of chase, up to the loadout
-export const NADE_REFILL_EVERY = 5;
-export const NADE_FUSE: Record<NadeKind, number> = { flash: 1.2, frost: 1.4 }; // seconds
-export const NADE_THROW_SPEED = 14;
-export const NADE_THROW_UP = 7;
-export const NADE_GRAVITY = 20;
-export const NADE_CHARGE_TIME = 0.8; // hold this long for a full throw; a tap drops it at your feet
-export const NADE_RADIUS = 0.18;
-export const FLASH_RADIUS = 13; // taggers in line of sight within this get blinded
-export const FLASH_TIME = 3.2; // max blind seconds (less at range)
-export const FROST_RADIUS = 5.5; // taggers inside are frozen solid (mid-air: they drop straight down)
-export const FROST_TIME = 2;
-export const CHILL_RADIUS = 8; // taggers inside it but outside FROST_RADIUS are slowed (never both)
-export const CHILL_TIME = 4;
-export const CHILL_SPEED = 0.6;
+export const CHILL_SPEED = 0.58;
+export const HALF_TIME = 90;
+export const COUNTDOWN = 3;
+export const RESPAWN_TIME = 1.1;
+export const SPAWN_PROTECTION = 1.25;
+export const RESULT_TIME = 2;
+export const MAX_PLAYERS = 24;
+export const MAX_BOTS = 20;
+export const PARTY_BOTS = 15;
 
-// Deathmatch (CS "HNS deathmatch"): same teams and kit as Tag, no rounds.
-// Catch a runner and you swap: you become a runner, they respawn as a tagger.
-export const DM_TIME = 180;
-export const RESPAWN_TIME = 2;
-export const SPAWN_PROTECTION = 1.5; // can't be hurt right after (re)spawning
-export const SWAP_PROTECTION = 1; // grace for a tagger who just became a runner
-export const SURVIVE_POINT_EVERY = 15; // runners score a point for every this-many seconds alive
-
-// Round flow (hnsmod defaults)
-export const HEAD_START = 5; // taggers start frozen this long (no hiding phase; hnsmod used 10s)
-export const ROUND_TIME = 120; // on the full city; smaller maps get shorter rounds
-export const MIN_ROUND_TIME = 70; // on the smallest (5-roof) map
-export const ROUND_END_TIME = 5;
-export const ROUNDS_PER_MATCH = 8;
-export const MAX_PLAYERS = 10;
-
-// Palette (sampled from Boomerang Fu trailer frames)
-export const COLOR_RUNNER = 0x23f0c7;
-export const COLOR_TAGGER = 0xef767a;
-export const COLOR_ACCENT = 0xffe347;
-
-// Food roster (visuals live in client/characters.ts, keyed by index)
-export const CHARACTERS = ['Milk', 'Melon', 'Carrot', 'Eggplant', 'Banana', 'Donut', 'Avocado', 'Sushi', 'Coffee', 'Popsicle'];
+export const COLOR_RUNNER = 0x14eacb;
+export const COLOR_TAGGER = 0xff4653;
+export const CHARACTERS = ['Bun', 'Bandit', 'Pip', 'Ninja', 'Miso', 'Panda', 'Honey', 'Scout'];

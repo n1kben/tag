@@ -41,7 +41,7 @@ export function rtcStart(ws: WebSocket, send: (msg: ServerMessage) => void, onPa
   pc.onLocalDescription((sdp, type) => send({ type: 'rtc_offer', sdp, sdpType: type }));
   pc.onLocalCandidate((candidate, mid) => send({ type: 'rtc_ice', candidate, mid }));
   pc.onStateChange(state => {
-    if (state === 'failed' || state === 'closed') rtcClose(ws);
+    if ((state === 'failed' || state === 'closed') && links.get(ws)?.pc === pc) rtcClose(ws);
   });
   // Snapshots and inputs: no retransmits, no ordering (each carries its own tick / seq)
   const dc = pc.createDataChannel('game', { unordered: true, maxRetransmits: 0 });

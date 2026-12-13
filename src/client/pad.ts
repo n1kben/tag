@@ -10,7 +10,7 @@ import { gamepadUsed } from './touch';
 /** Pads that get Nintendo labels (A/B and X/Y swapped). */
 export const NINTENDO = /nintendo|pro controller|joy-con|switch|8bitdo/i;
 
-const A = 0, B = 1, LB = 4, RB = 5, SELECT = 8, START = 9, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
+const A = 0, B = 1, Y = 3, LB = 4, RB = 5, SELECT = 8, START = 9, UP = 12, DOWN = 13, LEFT = 14, RIGHT = 15;
 const REPEAT_DELAY = 400, REPEAT_EVERY = 150; // ms, holding a direction
 
 let prev: boolean[] = [];
@@ -28,7 +28,7 @@ let claim: ((pad: Gamepad, button: number) => boolean) | null = null;
 const html = document.documentElement;
 const setPad = (on: boolean) => html.classList.toggle('pad', on);
 window.addEventListener('keydown', () => { if (typeof menuSource() !== 'object') setPad(false); }, { capture: true });
-window.addEventListener('pointerdown', () => setPad(false), { capture: true });
+window.addEventListener('pointerdown', () => { setPad(false); html.classList.remove('key-nav'); }, { capture: true });
 
 /** Select (−) held: show the scoreboard. */
 export function padBoardHeld(): boolean {
@@ -99,7 +99,7 @@ export function pollPad(): void {
 
   const screen = document.querySelector<HTMLElement>('.ui .screen.on');
   if (!screen || !html.classList.contains('pad') || document.activeElement instanceof HTMLInputElement) return;
-  const buttons = [...screen.querySelectorAll<HTMLElement>('button')].filter(b => b.offsetParent !== null);
+  const buttons = enabledButtons(screen);
   if (!buttons.length) return;
   const dir = now[UP] || ay < -0.5 ? 'u' : now[DOWN] || ay > 0.5 ? 'd' : now[LEFT] || ax < -0.5 ? 'l' : now[RIGHT] || ax > 0.5 ? 'r' : '';
   const cur = document.activeElement instanceof HTMLElement && buttons.includes(document.activeElement) ? document.activeElement : null;
@@ -120,9 +120,11 @@ export function pollPad(): void {
   prevDir = dir;
 
   const click = (sel: string) => screen.querySelector<HTMLElement>(sel)?.click();
+  if (down(Y)) click('[data-a=kit-0]');
   if (down(A)) cur.click();
   if (down(B)) click('[data-a=leave], [data-a=back]');
-  if (down(START)) click('[data-a=ready], [data-a=back]');
+  if (down(START)) click('[data-a=ready], [data-a=save], [data-a=confirm]');
+  if (down(START) && screen.classList.contains('menu')) click('[data-a=back]');
   if (down(LB)) click('[data-a=prev]');
   if (down(RB)) click('[data-a=next]');
 }
@@ -133,6 +135,7 @@ function key(b: HTMLElement): string {
 
 function focus(b: HTMLElement): void {
   b.focus({ preventScroll: true });
+  b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   lastKey = key(b);
 }
 
@@ -152,3 +155,47 @@ function nearest(from: HTMLElement, buttons: HTMLElement[], dir: string): HTMLEl
   }
   return best;
 }
+
+// Arrow keys and WASD use the same spatial menu navigation as the stick. The
+// text fields still own normal typing, and the keyboard can still join P2.
+function enabledButtons(screen: HTMLElement): HTMLElement[] {
+  return [...screen.querySelectorAll<HTMLElement>('button:enabled')].filter(b => b.offsetParent !== null);
+}
+
+const dirs: Record<string, string> = {
+  ArrowUp: 'u', ArrowLeft: 'l', ArrowRight: 'r', ArrowDown: 'd', KeyW: 'u', KeyA: 'l', KeyD: 'r', KeyS: 'd',
+};
+window.addEventListener('keydown', e => {
+  const screen = document.querySelector<HTMLElement>('.ui .screen.on');
+  if (!screen || e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey || capture) return;
+  if (screen.classList.contains('lobby') && menuSource() !== 'keys') return;
+  if (e.code === 'KeyL') {
+    const kit = screen.querySelector<HTMLElement>('[data-a=kit-0], [data-a=save]');
+    if (kit && !e.repeat) { e.preventDefault(); kit.click(); }
+    return;
+  }
+  if (e.code === 'Escape') {
+    if (screen.classList.contains('menu') || screen.classList.contains('lobby')) return;
+    if (screen.classList.contains('on')) screen.querySelector<HTMLElement>('[data-a=back]')?.click();
+    e.stopImmediatePropagation();
+    return;
+  }
+  const dir = dirs[e.code], submit = ['Enter', 'NumpadEnter', 'Space'].includes(e.code);
+  const tab = e.code === 'Tab';
+  if (!dir && !submit && !tab) return;
+  e.preventDefault();
+  html.classList.add('key-nav');
+  const buttons = enabledButtons(screen);
+  if (!buttons.length) return;
+  const cur = buttons.find(b => b === document.activeElement);
+  const initial = buttons.find(b => b.classList.contains('pink')) ?? buttons[0];
+  if (submit) {
+    if (!e.repeat) (cur ?? initial).click();
+  } else if (tab) {
+    const all = [...screen.querySelectorAll<HTMLElement>('button:enabled, input')].filter(b => b.offsetParent !== null);
+    focus(all[(all.indexOf(cur ?? initial) + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
+  } else {
+    const from = cur ?? initial;
+    focus(nearest(from, buttons, dir) ?? from);
+  }
+});

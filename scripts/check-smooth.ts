@@ -1,3 +1,4 @@
+import { DEFAULT_LOADOUT } from '../src/shared/items';
 // Is our own player drawn smoothly? Real server Match + real client netcode, a frame loop at
 // 60Hz and 120Hz (with requestAnimationFrame-like jitter), holding "run" on open roof. Smooth
 // = each frame moves the character in proportion to the frame's time. Prints how uneven the
@@ -21,13 +22,12 @@ function cv(xs: number[]): number {
 }
 
 for (const hz of [60, 120]) {
-  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, ready: true, bot: id === 2 }));
+  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, kit: DEFAULT_LOADOUT, ready: true, bot: id === 2 }));
   const inbox: { at: number; msg: ServerMessage }[] = [];
   let now = 0;
-  const m = new Match({ send(_id, msg) { inbox.push({ at: now + 20, msg }); }, onMatchEnd() {} }, roster, 'dm', roofsForPlayers(2));
-  const M = m as unknown as { startRound(first: boolean): void; step(): void; phase: string; timeLeft: number };
-  M.startRound(true);
-  M.phase = 'chase'; M.timeLeft = 999;
+  const m = new Match({ send(_id, msg) { inbox.push({ at: now + 20, msg }); }, onMatchEnd() {} }, roster, roofsForPlayers(2));
+  m.startHalf(1);
+  m.phase = 'chase'; m.timeLeft = 999;
   m.removePlayer(2);
   const me = m.players[0];
   // A straight clear lane across the plaza (no obstacle within a body's width), run along +x
@@ -45,7 +45,7 @@ for (const hz of [60, 120]) {
   let lastDrawn: number | null = null, lastRaw: number | null = null;
   while (now < 3000) {
     now = Math.min(nextTick, nextFrame);
-    if (now === nextTick) { M.step(); nextTick += TICK_DT * 1000; continue; }
+    if (now === nextTick) { m.step(); nextTick += TICK_DT * 1000; continue; }
     // A frame: ~1/hz with jitter, like rAF on a busy page
     const dt = (1000 / hz) * (0.85 + Math.random() * 0.3) / 1000;
     nextFrame = now + dt * 1000;

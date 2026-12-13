@@ -1,17 +1,17 @@
-// Keyboard + gamepad + touch (touch.ts) → sim Input. Boomerang Fu is a stick game: you face where you move,
-// so there's no mouse aim. By default Space jumps; taggers slash with J, K or Enter; runners hold J (or
-// Enter) for a flash or K for a frost and let go to throw.
-import { BTN_ACTION, BTN_FLASH, BTN_FROST, BTN_JUMP, type Input } from '../shared/sim';
+// Keyboard, standard-mapped pad or touch. Three independent slots, no mouse aiming.
+import { BTN_ACTION, BTN_JUMP, type Input } from '../shared/sim';
+import { SLOT_BUTTONS } from '../shared/items';
 import { gamepadUsed, readTouch } from './touch';
 
 // Bindings per device, remappable on the CONTROLS screen and kept in localStorage: one set for the
 // keyboard and one per pad model (by id, so two identical pads share theirs). Pads use standard-mapping
 // button numbers. Moving (WASD / arrows, stick, d-pad), the scores (Tab, Select), the menu (Esc, Start)
 // and the menu buttons in pad.ts stay fixed.
-export type PadAction = 'jump' | 'flash' | 'frost';
-export const PAD_ACTIONS: PadAction[] = ['jump', 'flash', 'frost'];
-const DEFAULT_PAD: Record<PadAction, number[]> = { jump: [0], flash: [2, 7], frost: [3, 4, 5] }; // A · X, RT · Y, bumpers
-const DEFAULT_KEYS: Record<PadAction, string[]> = { jump: ['Space'], flash: ['KeyJ', 'Enter', 'NumpadEnter'], frost: ['KeyK'] };
+export const SLOTS = ['first', 'second', 'third'] as const;
+export type PadAction = 'jump' | typeof SLOTS[number];
+export const PAD_ACTIONS: PadAction[] = ['jump', ...SLOTS];
+const DEFAULT_PAD: Record<PadAction, number[]> = { jump: [0], first: [2, 7], second: [3, 4], third: [1, 5] };
+const DEFAULT_KEYS: Record<PadAction, string[]> = { jump: ['Space'], first: ['KeyJ', 'Enter', 'NumpadEnter'], second: ['KeyK'], third: ['KeyL'] };
 /** Buttons you can bind, with their Xbox and Nintendo labels. */
 export const PAD_BUTTONS: Record<number, [string, string]> = {
   0: ['A', 'B'], 1: ['B', 'A'], 2: ['X', 'Y'], 3: ['Y', 'X'], 4: ['LB', 'L'], 5: ['RB', 'R'],
@@ -26,7 +26,20 @@ let version = 0;
 function loadBinds(): Saved {
   try {
     const s = JSON.parse(localStorage.getItem(BINDS_KEY) ?? 'null');
-    if (s && typeof s === 'object') return s;
+    if (s && typeof s === 'object') {
+      // Preserve mappings from the two-item controls. Don't duplicate a custom key.
+      const upgrade = <T>(b: Record<string, T[]>, defaults: T[]) => {
+        if (Array.isArray(b?.flash) && Array.isArray(b.frost) && Array.isArray(b.jump)) {
+          const used = [...b.jump, ...b.flash, ...b.frost];
+          const free = defaults.filter(v => !used.includes(v));
+          return { jump: b.jump, first: b.flash, second: b.frost, third: free.slice(0, 1) };
+        }
+        return b;
+      };
+      if (s.keys) s.keys = upgrade(s.keys, ['KeyL', 'KeyI', 'KeyO']);
+      if (s.pads) for (const id of Object.keys(s.pads)) s.pads[id] = upgrade(s.pads[id], [1, 5, 6, 10, 11]);
+      return s;
+    }
   } catch { /* fall back to the defaults */ }
   return {};
 }
@@ -71,13 +84,13 @@ export function keyName(code: string): string {
 export function setBind(device: string, action: PadAction, value: string | number): void {
   if (device === 'keys') {
     if (typeof value !== 'string' || !keyBindable(value)) return;
-    const b = { jump: [...keyBinds('jump')], flash: [...keyBinds('flash')], frost: [...keyBinds('frost')] };
+    const b = { jump: [...keyBinds('jump')], first: [...keyBinds('first')], second: [...keyBinds('second')], third: [...keyBinds('third')] };
     for (const a of PAD_ACTIONS) b[a] = b[a].filter(k => k !== value);
     b[action] = [value];
     saved.keys = b;
   } else {
     if (typeof value !== 'number' || !(value in PAD_BUTTONS)) return;
-    const b = { jump: [...padBinds('jump', device)], flash: [...padBinds('flash', device)], frost: [...padBinds('frost', device)] };
+    const b = { jump: [...padBinds('jump', device)], first: [...padBinds('first', device)], second: [...padBinds('second', device)], third: [...padBinds('third', device)] };
     for (const a of PAD_ACTIONS) b[a] = b[a].filter(i => i !== value);
     b[action] = [value];
     saved.pads = { ...saved.pads, [device]: b };
@@ -161,21 +174,31 @@ export function padsFor(src: InputSource): Gamepad[] {
 }
 
 const keys = new Set<string>();
-let enabled = true;
+// Latch fast taps across render frames. A press and release between two 60 Hz
+// samples still gets one input tick. Clear them when a menu takes over.
+const taps = new Set<string>();
+const padTaps = new Map<number, Set<number>>();
+
+export function latchPad(index: number, button: number): void {
+  let taps = padTaps.get(index);
+  if (!taps) { taps = new Set(); padTaps.set(index, taps); }
+  taps.add(button);
+}
+
+export function clearTaps(): void {
+  taps.clear();
+  padTaps.clear();
+}
 
 window.addEventListener('keydown', e => {
   if (e.target instanceof HTMLInputElement) return;
+  if (!e.repeat) taps.add(e.code);
   keys.add(e.code);
   lastUsed = 'keys';
   if (['Space', 'Enter', 'NumpadEnter', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', e => keys.delete(e.code));
-window.addEventListener('blur', () => keys.clear());
-
-export function setInputEnabled(v: boolean): void {
-  enabled = v;
-  if (!v) keys.clear();
-}
+window.addEventListener('blur', () => { keys.clear(); clearTaps(); });
 
 export function isHeld(code: string): boolean {
   return keys.has(code);
@@ -183,31 +206,30 @@ export function isHeld(code: string): boolean {
 
 /** One seat's input this tick; touch too for a lone player. */
 export function readInput(src: InputSource, touch: boolean): Input {
-  if (!enabled) return { mx: 0, mz: 0, b: 0 };
   let mx = 0, mz = 0, b = 0;
   if (src === 'keys') {
     if (keys.has('KeyA') || keys.has('ArrowLeft')) mx -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) mx += 1;
     if (keys.has('KeyW') || keys.has('ArrowUp')) mz -= 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) mz += 1;
-    const held = (a: PadAction) => keyBinds(a).some(k => keys.has(k));
+    const held = (a: PadAction) => keyBinds(a).some(k => keys.has(k) || taps.has(k));
     if (held('jump')) b |= BTN_JUMP;
-    if (held('flash')) b |= BTN_ACTION | BTN_FLASH; // slash, or a flash
-    if (held('frost')) b |= BTN_ACTION | BTN_FROST; // slash, or a frost
+    for (const [i, slot] of SLOTS.entries()) if (held(slot)) b |= BTN_ACTION | SLOT_BUTTONS[i];
+    taps.clear();
   }
 
   for (const pad of padsFor(src)) {
     const ax = pad.axes[0] ?? 0, az = pad.axes[1] ?? 0;
     if (Math.hypot(ax, az) > 0.2) { mx = ax; mz = az; gamepadUsed(); }
-    const btn = (i: number) => pad.buttons[i]?.pressed;
+    const btn = (i: number) => pad.buttons[i]?.pressed || padTaps.get(pad.index)?.has(i);
     if (pad.buttons.some(x => x.pressed)) gamepadUsed();
     if (padBinds('jump', pad.id).some(btn)) b |= BTN_JUMP;
-    if (padBinds('flash', pad.id).some(btn)) b |= BTN_ACTION | BTN_FLASH;
-    if (padBinds('frost', pad.id).some(btn)) b |= BTN_ACTION | BTN_FROST;
+    for (const [i, slot] of SLOTS.entries()) if (padBinds(slot, pad.id).some(btn)) b |= BTN_ACTION | SLOT_BUTTONS[i];
     if (btn(12)) mz = -1;
     if (btn(13)) mz = 1;
     if (btn(14)) mx = -1;
     if (btn(15)) mx = 1;
+    padTaps.get(pad.index)?.clear();
   }
   const t = touch ? readTouch() : null;
   if (t) {

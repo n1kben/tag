@@ -3,12 +3,14 @@
 // timers to 1/20s): they're only drawn. Our own body stays exact (float64): prediction replays
 // inputs from it, and any rounding would show up as corrections.
 import type { NetPlayer, NetProjectile, Phase, Snapshot } from './protocol';
-import type { NadeKind } from './constants';
+import { ITEM_IDS } from './items';
 import type { Input } from './sim';
 
 const PHASES: Phase[] = ['start', 'chase', 'end'];
-const NADES: NadeKind[] = ['flash', 'frost'];
 export const SNAPSHOT_TAG = 1; // first byte; every other server message is JSON text
+export const INPUT_REDUNDANCY = 4;
+export const UDP_BUDGET = 1100; // room for transport headers without fragmentation
+const INPUT_BYTES = 11; // sequence, 2 axes, buttons, view tick
 export const INPUTS_TAG = 2; // client → server over UDP: the last few inputs
 
 const ME_F64 = ['x', 'y', 'z', 'vx', 'vy', 'vz', 'facing', 'airTime', 'groundTime', 'jumpBuf', 'attackCd', 'lunge', 'hop'] as const;
@@ -54,6 +56,8 @@ class Reader {
 export function encodeSnapshot(s: Snapshot): Uint8Array {
   const w = new Writer();
   w.u8(SNAPSHOT_TAG);
+  w.u32(s.matchId);
+  w.u8(s.half);
   w.u32(s.tick);
   w.u8(PHASES.indexOf(s.phase));
   w.f32(s.timeLeft);
@@ -63,11 +67,14 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
   if (me) {
     for (const k of ME_F64) w.f64(me[k]);
     for (const k of ME_F32) w.f32(me[k]);
-    w.u8((me.grounded ? 1 : 0) | (me.rising ? 2 : 0) | (me.onHead ? 4 : 0) | (me.alive ? 8 : 0) | (me.role === 'tagger' ? 16 : 0));
+    w.u8((me.grounded ? 1 : 0) | (me.rising ? 2 : 0) | (me.onHead ? 4 : 0) | (me.alive ? 8 : 0) | (me.role === 'tagger' ? 16 : 0)
+      | (me.diving ? 32 : 0) | (me.climbing ? 64 : 0));
     w.u8(me.prevB);
     w.u8(me.hp);
-    w.u8(me.nades.flash);
-    w.u8(me.nades.frost);
+    for (const id of me.kit) w.u8(ITEM_IDS.indexOf(id));
+    for (const cd of me.cooldowns) w.u16(cd);
+    w.u8(me.aimSlot + 1); w.u8(me.aimTicks);
+    w.u8(me.rush); w.u8(me.guard); w.u8(me.impulse);
   }
   w.u8(s.players.length);
   for (const p of s.players) {
@@ -76,19 +83,24 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
     w.i16(p.vx * 100); w.i16(p.vy * 100); w.i16(p.vz * 100);
     w.u8(Math.round((((p.f % TAU) + TAU) % TAU) / TAU * 256) & 255);
     w.u8(p.hp);
-    w.u8((p.alive ? 1 : 0) | (p.role === 'tagger' ? 2 : 0) | (p.prot ? 4 : 0) | (p.nade ? 8 : 0) | (p.nade === 'frost' ? 16 : 0));
+    w.u8((p.alive ? 1 : 0) | (p.role === 'tagger' ? 2 : 0) | (p.prot ? 4 : 0) | (p.guard ? 8 : 0)
+      | (p.rush ? 16 : 0) | (p.windup ? 32 : 0) | (p.climbing ? 64 : 0));
+    w.u8(p.item ? ITEM_IDS.indexOf(p.item) + 1 : 0);
     w.q8(p.frozen, 20); w.q8(p.chilled, 20); w.q8(p.stun, 20);
     w.q8(p.lunge, 1000);
     w.q8(p.aiming, 255);
   }
   w.u8(s.projectiles.length);
   for (const pr of s.projectiles) {
-    w.u16(pr.id); w.u8(NADES.indexOf(pr.kind));
+    w.u16(pr.id); w.u8(ITEM_IDS.indexOf(pr.kind) | (pr.field ? 128 : 0));
     w.i16(pr.x * 100); w.i16(pr.y * 100); w.i16(pr.z * 100);
     w.u16(pr.owner);
   }
   w.u8(s.scores.length);
-  for (const sc of s.scores) { w.u16(sc.id); w.i16(sc.score); w.u16(sc.kills); }
+  for (const sc of s.scores) {
+    w.u16(sc.id); w.u16(sc.best); w.u16(sc.total); w.u16(sc.life);
+    w.u16(sc.tags); w.u16(sc.drops); w.u8(sc.combo);
+  }
   w.u8(s.planks.length);
   for (const pl of s.planks) w.u8(pl);
   return w.bytes();
@@ -97,6 +109,7 @@ export function encodeSnapshot(s: Snapshot): Uint8Array {
 export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot {
   const r = new Reader(data);
   r.u8(); // tag
+  const matchId = r.u32(), half = r.u8() === 2 ? 2 : 1;
   const tick = r.u32(), phase = PHASES[r.u8()], timeLeft = r.f32(), ack = r.u32();
   let me: Snapshot['me'] = null;
   if (r.u8()) {
@@ -108,7 +121,11 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot {
     m.role = bits & 16 ? 'tagger' : 'runner';
     m.prevB = r.u8();
     m.hp = r.u8();
-    m.nades = { flash: r.u8(), frost: r.u8() };
+    m.diving = !!(bits & 32); m.climbing = !!(bits & 64);
+    m.kit = [ITEM_IDS[r.u8()], ITEM_IDS[r.u8()], ITEM_IDS[r.u8()]];
+    m.cooldowns = [r.u16(), r.u16(), r.u16()];
+    m.aimSlot = r.u8() - 1; m.aimTicks = r.u8();
+    m.rush = r.u8(); m.guard = r.u8(); m.impulse = r.u8();
     me = m as unknown as Snapshot['me'];
   }
   const players: NetPlayer[] = [];
@@ -120,19 +137,21 @@ export function decodeSnapshot(data: ArrayBuffer | ArrayBufferView): Snapshot {
     players.push({
       id, x, y, z, vx, vy, vz, f: f > Math.PI ? f - TAU : f, hp,
       alive: !!(bits & 1), role: bits & 2 ? 'tagger' : 'runner', prot: !!(bits & 4),
-      nade: bits & 8 ? (bits & 16 ? 'frost' : 'flash') : null,
+      guard: !!(bits & 8), rush: !!(bits & 16), windup: !!(bits & 32), climbing: !!(bits & 64),
+      item: ITEM_IDS[r.u8() - 1] ?? null,
       frozen: r.u8() / 20, chilled: r.u8() / 20, stun: r.u8() / 20, lunge: r.u8() / 1000, aiming: r.u8() / 255,
     });
   }
   const projectiles: NetProjectile[] = [];
   for (let i = r.u8(); i > 0; i--) {
-    projectiles.push({ id: r.u16(), kind: NADES[r.u8()], x: r.i16() / 100, y: r.i16() / 100, z: r.i16() / 100, owner: r.u16() });
+    const id = r.u16(), kind = r.u8();
+    projectiles.push({ id, kind: ITEM_IDS[kind & 127], field: !!(kind & 128), x: r.i16() / 100, y: r.i16() / 100, z: r.i16() / 100, owner: r.u16() });
   }
   const scores: Snapshot['scores'] = [];
-  for (let i = r.u8(); i > 0; i--) scores.push({ id: r.u16(), score: r.i16(), kills: r.u16() });
+  for (let i = r.u8(); i > 0; i--) scores.push({ id: r.u16(), best: r.u16(), total: r.u16(), life: r.u16(), tags: r.u16(), drops: r.u16(), combo: r.u8() });
   const planks: number[] = [];
   for (let i = r.u8(); i > 0; i--) planks.push(r.u8());
-  return { type: 'snap', tick, phase, timeLeft, ack, me, players, projectiles, scores, planks };
+  return { type: 'snap', matchId, half, tick, phase, timeLeft, ack, me, players, projectiles, scores, planks };
 }
 
 // ── Inputs ─────────────────────────────────────────────────────────────────
@@ -163,10 +182,13 @@ export function encodeInputs(list: WireInput[]): Uint8Array {
 }
 
 export function decodeInputs(data: ArrayBuffer | ArrayBufferView): WireInput[] {
+  if (data.byteLength < 2) return [];
   const r = new Reader(data);
   if (r.u8() !== INPUTS_TAG) return [];
+  const count = r.u8();
+  if (count > INPUT_REDUNDANCY || data.byteLength !== 2 + count * INPUT_BYTES) return [];
   const out: WireInput[] = [];
-  for (let n = r.u8(); n > 0; n--) {
+  for (let n = count; n > 0; n--) {
     const seq = r.u32();
     const mx = ((r.u8() << 24) >> 24) / 127, mz = ((r.u8() << 24) >> 24) / 127;
     out.push({ seq, mx, mz, b: r.u8(), v: r.f32() });

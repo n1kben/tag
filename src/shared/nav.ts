@@ -19,10 +19,10 @@ export interface NavNode { id: number; solid: Solid; cx: number; cz: number; edg
  * at drops, so walking around a roof never sends it over the edge.
  * Bots and edge validation share this so validated edges stay valid.
  */
-export function steerTo(map: GameMap, b: Body, tx: number, tz: number, run = 1, leap = true): Input {
+export function steerTo(map: GameMap, b: Body, tx: number, tz: number, run = 1, leap = true, broken?: ReadonlySet<number>): Input {
   const dx = tx - b.x, dz = tz - b.z, d = Math.hypot(dx, dz) || 1;
   const ux = dx / d, uz = dz / d;
-  const ahead = map.heightAt(b.x + ux * 0.6, b.z + uz * 0.6);
+  const ahead = map.heightAt(b.x + ux * 0.6, b.z + uz * 0.6, broken);
   const hop = b.grounded && ahead > b.y + STEP_HEIGHT && ahead < b.y + 1.15;
   const holding = !b.grounded && b.vy > 0; // keep Space down for a full-height jump
   if (leap) {
@@ -32,7 +32,7 @@ export function steerTo(map: GameMap, b: Body, tx: number, tz: number, run = 1, 
   if (b.grounded) {
     // Look further ahead the faster we slide; stop short of any drop
     const look = 0.45 + Math.hypot(b.vx, b.vz) * 0.12;
-    if (map.heightAt(b.x + ux * look, b.z + uz * look) < b.y - 0.3) return { mx: 0, mz: 0, b: 0 };
+    if (!Number.isFinite(map.heightAt(b.x + ux * Math.min(look, d), b.z + uz * Math.min(look, d), broken))) return { mx: 0, mz: 0, b: 0 };
   }
   return { mx: ux * run, mz: uz * run, b: hop || holding ? BTN_JUMP : 0 };
 }
@@ -134,12 +134,16 @@ export class Nav {
           Math.max(0, Math.max(a.solid.z0, b.solid.z0) - Math.min(a.solid.z1, b.solid.z1)),
         );
         if (gap > 4.5) continue;
+        let lanes = 0;
         for (const e of candidates(a.solid, b.solid)) {
           if (!this.standsOn(a.solid, e.rx, e.rz) || !this.standsOn(b.solid, e.tx, e.tz)) continue;
           e.to = b.id;
           const ok = [[0, 0], [3, 0], [-3, 0], [0, 0.45], [2, 0.45], [-2, 0.45]]
             .every(([drift, short]) => this.simulate(a, b, e, drift, short));
-          if (ok) { a.edges.push(e); break; }
+          if (ok) {
+            a.edges.push(e);
+            if (++lanes >= 7 || a.id >= this.roofs.length || b.id >= this.roofs.length) break;
+          }
         }
       }
     }
@@ -176,6 +180,20 @@ export class Nav {
       }
     }
     return best;
+  }
+
+  /** Pick a lane close to our line, using a little bias to spread a pack across the lip. */
+  lane(from: number, to: number, body: Body, goal: { x: number; z: number }, bias: number,
+       traffic?: (lane: NavEdge) => number): NavEdge | null {
+    let pick: NavEdge | null = null, cost = Infinity;
+    for (const edge of this.nodes[from].edges) {
+      if (edge.to !== to) continue;
+      const side = Math.abs(edge.tx - edge.rx) > Math.abs(edge.tz - edge.rz) ? edge.tz : edge.tx;
+      const distance = Math.hypot(body.x - edge.rx, body.z - edge.rz)
+        + Math.hypot(goal.x - edge.tx, goal.z - edge.tz) * 0.7 + side * bias + (traffic?.(edge) ?? 0);
+      if (distance < cost) { cost = distance; pick = edge; }
+    }
+    return pick;
   }
 
   /** BFS over surfaces; first edge to take from `from` towards `to`, avoiding `blocked` nodes. */

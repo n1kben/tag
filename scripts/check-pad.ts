@@ -39,17 +39,19 @@ await press(p, 13); // first press only wakes the pad
 check(await p.evaluate(`document.documentElement.classList.contains('pad')`) as boolean, 'pad press switches to pad mode');
 check(await p.evaluate(`document.documentElement.classList.contains('nin')`) as boolean, '8BitDo gets Nintendo labels');
 check(await focused() === 'practice', `focus starts on PLAY VS BOTS (${await focused()})`);
-check(await shown('.hint .padh') && !(await shown('.hint .kbh')), 'title shows pad hints');
+check(await shown('.legend .padh') && !(await shown('.legend .kbh')), 'title shows pad hints');
 await press(p, 13);
 check(await focused() === 'create', `down → CREATE ROOM (${await focused()})`);
-await press(p, 12); await press(p, 12);
-check(await focused() === 'tag' || await focused() === 'dm', `up twice → mode toggle (${await focused()})`);
-await press(p, 14);
-check(await focused() === 'tag', `left → TAG (${await focused()})`);
+await press(p, 13);
+check(await focused() === 'join', 'down to Join room');
+await press(p, 0);
+check(await focused() === 'type-A', 'join with an on-screen pad keypad');
 await press(p, 15);
-check(await focused() === 'dm', `right → DEATHMATCH (${await focused()})`);
-await press(p, 13); await press(p, 13);
-check(await focused() === 'create', `down twice → CREATE ROOM (${await focused()})`);
+await press(p, 0);
+check(await p.inputValue('.code-in') === 'B', 'd-pad and confirm enter a room code');
+await press(p, 1);
+await press(p, 13);
+check(await shown('.title.on'), 'cancel returns to the title');
 if (out) await p.screenshot({ path: `${out}/pad-title.png` });
 
 check(!(await shown('.screen.sky.on [data-a=controls]')), 'the title has no CONTROLS');
@@ -64,9 +66,17 @@ await press(p, 5); // RB: next character
 await p.waitForTimeout(400);
 check(await p.evaluate(`document.querySelector('.card.me img').src`) !== img0, 'RB changes character');
 
-// CONTROLS from the lobby (P1's ⚙), on this pad: rebind jump to RB, which leaves frost; RESET brings the defaults back
+// CONTROLS from the lobby (P1's ⚙), on this pad: rebind jump to RB, which leaves the third slot; RESET brings the defaults back
 const PAD_ID = '8BitDo Pro 2 (STANDARD GAMEPAD Vendor: 2dc8)';
 check(!(await shown('.lobby.on [data-a=controls]')), 'no lobby-wide CONTROLS button');
+await press(p,3); // shortcut from any lobby button
+check(await focused()==='slot-0', 'top face button opens the kit at the first slot');
+await press(p,0);
+check(await focused()==='item-frost', 'confirm focuses equipped item');
+await press(p,15);
+await press(p,0);
+await press(p,9);
+check(await shown('.lobby.on') && await p.evaluate("JSON.parse(localStorage.getItem('kit-0'))[0]") === 'pop', 'd-pad changes loadout and Start saves');
 await p.evaluate(`document.querySelector('[data-a=ctl-0]').focus()`);
 await press(p, 0);
 check(await shown('.screen.on [data-a=bind-jump]'), 'A on P1\'s ⚙ opens the controls screen');
@@ -77,12 +87,12 @@ check(await p.evaluate(`document.querySelector('[data-a=bind-jump]').textContent
 await press(p, 5); // RB
 const bindText = (a: string) => p.evaluate(`document.querySelector('[data-a=bind-${a}]').textContent`) as Promise<string>;
 check((await bindText('jump')).includes('RB'), `Jump is now RB (${await bindText('jump')})`);
-check(!(await bindText('frost')).includes('RB'), `RB left frost (${await bindText('frost')})`);
+check(!(await bindText('third')).includes('RB'), `RB left the third slot (${await bindText('third')})`);
 check(await p.evaluate(`JSON.parse(localStorage.getItem('binds')).pads[${JSON.stringify(PAD_ID)}].jump[0] === 5`) as boolean, 'binding saved for this pad model');
 check(await focused() === 'bind-jump', `focus stays on the Jump row (${await focused()})`);
 if (out) await p.screenshot({ path: `${out}/pad-controls.png` });
 await p.evaluate(`document.querySelector('[data-a=reset]').click()`);
-check((await bindText('jump')).includes('A') && (await bindText('frost')).includes('RB'), 'RESET restores the defaults');
+check((await bindText('jump')).includes('A') && (await bindText('third')).includes('RB'), 'RESET restores the defaults');
 // …and the keyboard: jump on L
 await p.click('[data-a=dev-keys]');
 await p.click('[data-a=bind-jump]');
@@ -95,8 +105,8 @@ await press(p, 13); // the clicks put the menus on keyboard hints: wake the pad
 await press(p, 1); // B: back
 check(await shown('.lobby.on'), 'B goes back to the lobby');
 await press(p, 1); // B: leave
-for (let i = 0; i < 20 && !(await shown('.screen.sky.on')); i++) await p.waitForTimeout(250);
-check(await shown('.screen.sky.on'), 'B leaves to the title');
+for (let i = 0; i < 20 && !(await shown('.title.on')); i++) await p.waitForTimeout(250);
+check(await shown('.title.on'), 'B leaves to the title');
 
 // PLAY VS BOTS: a lobby with bots in it; Start readies and the match starts. Hold Select for the board
 await p.waitForTimeout(300);
@@ -104,13 +114,13 @@ await p.evaluate(`document.querySelector('[data-a=practice]').focus()`);
 await press(p, 0);
 for (let i = 0; i < 20 && !(await shown('.lobby.on .card')); i++) await p.waitForTimeout(250);
 await p.waitForTimeout(300);
-check(await p.evaluate(`document.querySelectorAll('.lobby.on .card').length`) === 6, `PLAY VS BOTS opens a lobby with 5 bots (${await p.evaluate(`document.querySelectorAll('.lobby.on .card').length`)} cards)`);
+check(await p.locator('.lobby.on .bots strong').innerText() === '5', 'solo starts with five bots');
 await press(p, 9);
 for (let i = 0; i < 20 && !(await shown('.hud.on')); i++) await p.waitForTimeout(250);
 check(await shown('.hud.on'), 'a match starts from the pad');
 await p.waitForTimeout(500);
-check(await shown('.hud .keys .padh') && !(await shown('.hud .keys .kbh')), 'HUD shows pad hints');
-check(await p.evaluate(`[...document.querySelectorAll('.hud .keys .nn')].some(e => getComputedStyle(e).display !== 'none')`) as boolean, 'HUD uses Nintendo labels');
+check(await shown('.hud .inv .padh') && !(await shown('.hud .inv .kbh')), 'HUD shows pad hints');
+check(await p.evaluate(`[...document.querySelectorAll('.hud .inv .nn')].some(e => getComputedStyle(e).display !== 'none')`) as boolean, 'HUD uses Nintendo labels');
 await p.evaluate(`window.__pad.buttons[8].pressed = true`);
 await p.waitForTimeout(150); await frames(p);
 check(await shown('.board'), 'holding Select shows the scoreboard');
@@ -120,7 +130,7 @@ await p.waitForTimeout(150); await frames(p);
 check(!(await shown('.board')), 'letting go hides it');
 await p.keyboard.press('KeyW');
 await p.waitForTimeout(300);
-check(await shown('.hud .keys .padh'), 'P1 is the pad: a key press doesn\'t switch the hints');
+check(await shown('.hud .inv .padh'), 'P1 is the pad: a key press doesn\'t switch the hints');
 
 // The menu: Start opens it, B resumes; Esc opens and closes it; LEAVE MATCH asks, then leaves
 await press(p, 9);
@@ -137,17 +147,17 @@ await p.keyboard.press('Escape'); await frames(p);
 await p.click('.menu [data-a=device]');
 check((await p.textContent('.menu [data-a=device]'))!.includes('PRESS'), 'DEVICE waits for a press');
 await p.keyboard.press('KeyL');
-check((await p.textContent('.menu [data-a=device]'))!.includes('KEYBOARD'), `a key makes the keyboard this player's (${await p.textContent('.menu [data-a=device]')})`);
+check((await p.textContent('.menu [data-a=device]'))!.includes('Keyboard'), `a key makes the keyboard this player's (${await p.textContent('.menu [data-a=device]')})`);
 await p.keyboard.press('Escape'); await frames(p);
 check(!(await shown('.screen.menu.on')), 'Esc still closes it');
 await p.waitForTimeout(300);
-check(await shown('.hud .keys .kbh') && !(await shown('.hud .keys .padh')), 'keyboard hints now');
-const kbHint = await p.evaluate(`document.querySelector('.hud .keys .kbh').textContent`) as string;
-check(/L jump/.test(kbHint), `keyboard hints follow the binding (${kbHint})`);
+check(await shown('.hud .inv .kbh') && !(await shown('.hud .inv .padh')), 'keyboard hints now');
+const kbHint = await p.evaluate(`document.querySelector('.hud .inv .jump-key .kbh').textContent`) as string;
+check(kbHint === 'L', `keyboard hints follow the binding (${kbHint})`);
 await p.keyboard.press('Escape'); await frames(p);
 await p.click('.menu [data-a=device]');
 await press(p, 0);
-check((await p.textContent('.menu [data-a=device]'))!.includes('PAD 1'), `and back to the pad (${await p.textContent('.menu [data-a=device]')})`);
+check((await p.textContent('.menu [data-a=device]'))!.includes('Pad 1'), `and back to the pad (${await p.textContent('.menu [data-a=device]')})`);
 await p.keyboard.press('Escape'); await frames(p);
 await press(p, 9);
 await p.evaluate(`document.querySelector('.menu [data-a=quit]').focus()`);
@@ -155,8 +165,8 @@ await press(p, 0);
 check((await p.textContent('.menu [data-a=quit]'))!.includes('SURE'), 'LEAVE MATCH asks first');
 check(await shown('.hud.on'), 'still in the match');
 await press(p, 0);
-for (let i = 0; i < 20 && !(await shown('.screen.sky.on [data-a=practice]')); i++) await p.waitForTimeout(250);
-check(await shown('.screen.sky.on [data-a=practice]'), 'the second press leaves to the title');
+for (let i = 0; i < 20 && !(await shown('.title.on [data-a=practice]')); i++) await p.waitForTimeout(250);
+check(await shown('.title.on [data-a=practice]'), 'the second press leaves to the title');
 
 // Split screen on one page, Overcooked-style: A on a free pad or Enter joins, B / Esc drops out, a card's
 // device pill changes device, pads buzz to say whose they are. Each seat moves only with its own device.
@@ -181,7 +191,7 @@ const tap = async (pad: number, i: number) => {
 };
 type SeatPos = { id: number; x: number; z: number; alive: boolean };
 const seatsNow = () => w.evaluate('window.__net.seats()') as Promise<SeatPos[]>;
-const localCards = () => w.evaluate(`[...document.querySelectorAll('.lobby.on .card.me')].map(c => (c.querySelector('.pn')?.textContent ?? '') + ' ' + (c.querySelector('.src')?.textContent ?? '') + ' ' + (c.querySelector('.src')?.title ?? ''))`) as Promise<string[]>;
+const localCards = () => w.evaluate(`[...document.querySelectorAll('.lobby.on .card.me')].map(c => (c.querySelector('.tag')?.textContent ?? '') + ' ' + (c.querySelector('.src')?.textContent ?? '') + ' ' + (c.querySelector('.src')?.title ?? ''))`) as Promise<string[]>;
 
 await w.click('[data-a=create]');
 await w.waitForSelector('.lobby.on .room-code');
@@ -189,12 +199,12 @@ const cardCount = async (n: number) => { for (let i = 0; i < 20 && (await localC
 const rumbles = (pad: number) => w.evaluate(`window.__pads[${pad}].rumbles`) as Promise<number>;
 await tap(0, 13); // P1's first press (only the mouse so far): it's P1's pad, not a new player
 check((await localCards()).length === 1, 'P1\'s first pad press doesn\'t join');
-await w.evaluate(`document.querySelector('.lobby.on [data-m=tag]').focus()`); // A presses TAG (already on): harmless
+await w.evaluate(`document.querySelector('.lobby.on [data-a=next]').focus()`);
 await tap(0, 0);
 check((await localCards()).length === 1, 'nor does A on it');
 await tap(1, 0); // A on the Xbox pad joins
 let cardsNow = await cardCount(2);
-check(cardsNow.length === 2 && cardsNow[0].includes('P1') && cardsNow[0].includes('8BitDo') && cardsNow[1].includes('P2') && cardsNow[1].includes('Xbox'), `A on another pad joins as P2 (${cardsNow.join(' | ')})`);
+check(cardsNow.length === 2 && cardsNow[0].includes('You') && cardsNow[0].includes('8BitDo') && cardsNow[1].includes('P2') && cardsNow[1].includes('Xbox'), `A on another pad joins as P2 (${cardsNow.join(' | ')})`);
 check(await rumbles(1) > 0, 'the joining pad buzzes');
 const p2img = () => w.evaluate(`document.querySelectorAll('.lobby.on .card.me img')[1]?.src`);
 const p2img0 = await p2img();
@@ -203,18 +213,18 @@ await w.waitForTimeout(400);
 check(await p2img() !== p2img0, 'P2\'s bumper changes P2\'s character');
 await w.keyboard.press('Enter'); // the keyboard joins
 cardsNow = await cardCount(3);
-check(cardsNow.length === 3 && cardsNow[2].includes('KEYBOARD'), `Enter joins the keyboard as P3 (${cardsNow.join(' | ')})`);
+check(cardsNow.length === 3 && cardsNow[2].includes('Keyboard'), `Enter joins the keyboard as P3 (${cardsNow.join(' | ')})`);
 await w.keyboard.press('Escape'); // …and Esc drops it
 cardsNow = await cardCount(2);
 check(cardsNow.length === 2, `Esc drops the keyboard player (${cardsNow.join(' | ')})`);
 // P1 changes device: someone else's pad is refused, the free keyboard is taken; then the freed 8BitDo joins
 await w.click('[data-a=seatdev-0]');
-check((await w.textContent('[data-a=seatdev-0]'))!.includes('PRESS'), 'P1\'s device pill waits for a press');
+check((await w.textContent('[data-a=seatdev-0]'))!.includes('Press'), 'P1\'s device pill waits for a press');
 await tap(1, 0);
-check((await w.textContent('[data-a=seatdev-0]'))!.includes('PRESS') && (await localCards()).length === 2, 'P2\'s pad is refused');
+check((await w.textContent('[data-a=seatdev-0]'))!.includes('Press') && (await localCards()).length === 2, 'P2\'s pad is refused');
 await w.keyboard.press('KeyL');
 cardsNow = await cardCount(2);
-check(cardsNow[0].includes('KEYBOARD'), `P1 moves to the keyboard (${cardsNow.join(' | ')})`);
+check(cardsNow[0].includes('Keyboard'), `P1 moves to the keyboard (${cardsNow.join(' | ')})`);
 const buzz0 = await rumbles(1);
 await w.hover('.lobby.on .card.me:nth-child(2)');
 await w.waitForTimeout(100);
@@ -239,7 +249,7 @@ check((await seatsNow()).length === 3 && await w.evaluate(`!!document.querySelec
 await w.evaluate(`document.querySelector('.screen.on [data-a=back]').focus()`);
 await tap(1, 1); // B: back
 for (let i = 0; i < 20 && !(await w.evaluate(`!!document.querySelector('.lobby.on')`)); i++) await w.waitForTimeout(150);
-check(await w.evaluate(`!!document.querySelector('.lobby.on')`) && (await localCards()).length === 3, `B on P2's pad goes back to the lobby, P2 still in (${(await localCards()).length})`);
+check(await w.locator('.lobby.on').isVisible() && (await localCards()).length === 3, `B on P2's pad goes back to the lobby, P2 still in (${(await localCards()).length})`);
 if (out) await w.screenshot({ path: `${out}/split-lobby.png` });
 
 const wShown = (sel: string) => w.evaluate(`(() => { const e = document.querySelector('${sel}'); return !!e && getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0; })()`) as Promise<boolean>;

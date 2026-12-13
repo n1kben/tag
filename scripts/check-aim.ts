@@ -1,8 +1,9 @@
-// Aiming a grenade plants your feet: the move keys only turn you, and the throw goes that way.
+// Holding a throw plants your feet. A quick drop keeps your run-up.
 // Run: npx tsx scripts/check-aim.ts
-import { newBody, stepBody, BTN_ACTION, BTN_FLASH, BTN_JUMP, type Body } from '../src/shared/sim';
+import { newBody, stepBody, BTN_ACTION, BTN_JUMP, type Body, type Status } from '../src/shared/sim';
 import type { GameMap } from '../src/shared/map';
-import { Match, type MPlayer } from '../src/server/match';
+import { DEFAULT_LOADOUT, SLOT_BUTTONS, TAP_TICKS } from '../src/shared/items';
+import { Match } from '../src/server/match';
 import { roofsForPlayers } from '../src/shared/map';
 import { TICK_DT, RUN_SPEED } from '../src/shared/constants';
 
@@ -11,8 +12,8 @@ const check = (ok: boolean, what: string) => { console.log(`${ok ? 'PASS' : 'FAI
 const runner = { role: 'runner' as const, frozen: false, chilled: false, locked: false };
 const tagger = { ...runner, role: 'tagger' as const };
 const FLAT = { solids: [], bridges: [], heightAt: () => 0 } as unknown as GameMap;
-const AIM = BTN_ACTION | BTN_FLASH;
-const step = (b: Body, mx: number, mz: number, btn: number, st = runner) => stepBody(FLAT, b, { mx, mz, b: btn }, st, TICK_DT);
+const AIM = BTN_ACTION | SLOT_BUTTONS[0];
+const step = (b: Body, mx: number, mz: number, btn: number, st: Status = runner) => stepBody(FLAT, b, { mx, mz, b: btn }, st, TICK_DT);
 const ticks = (secs: number) => Math.round(secs / TICK_DT);
 
 {
@@ -48,26 +49,34 @@ const ticks = (secs: number) => Math.round(secs / TICK_DT);
   check(b.x > 1, 'taggers holding J still run');
 }
 
-// Through the real server: aim right while standing, release → grenade flies right, thrower stays put
 {
-  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, ready: true, bot: false }));
-  const m = new Match({ send() {}, onMatchEnd() {} }, roster, 'dm', roofsForPlayers(2));
-  const I = m as unknown as { startRound(first: boolean): void; step(): void; phase: string; timeLeft: number; projectiles: { vx: number; vz: number }[] };
-  I.startRound(true);
-  I.phase = 'chase'; I.timeLeft = 999;
-  const me = m.players[0] as MPlayer;
+  const b = newBody(FLAT, 0, 0);
+  b.vx = RUN_SPEED;
+  for (let i = 0; i < TAP_TICKS; i++) step(b, 1, 0, AIM);
+  const drop = step(b, 1, 0, BTN_JUMP);
+  check(drop.used[0]?.held === TAP_TICKS && drop.jumped, 'can jump the instant a quick drop is released');
+  check(b.vx === RUN_SPEED, 'a backward drop costs no forward speed on takeoff');
+}
+
+// Through the real server: aim right while standing, release → Frost flies right, thrower stays put
+{
+  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, kit: DEFAULT_LOADOUT, ready: true, bot: false }));
+  const m = new Match({ send() {}, onMatchEnd() {} }, roster, roofsForPlayers(2));
+  m.startHalf(1);
+  m.phase = 'chase'; m.timeLeft = 999;
+  const me = m.players[0];
   m.players[1].alive = false; m.players[1].respawnT = 0;
   me.role = 'runner';
-  me.nades = { flash: 1, frost: 0 };
+  me.body = newBody(m.map, 0, -3);
   let seq = me.lastSeq;
-  const send = (mx: number, mz: number, b: number) => { m.pushInput(1, ++seq, { mx, mz, b }); I.step(); };
+  const send = (mx: number, mz: number, b: number) => { m.pushInput(1, ++seq, { mx, mz, b }); m.step(); };
   for (let i = 0; i < 30; i++) send(0, 0, 0); // settle on the roof
   const x0 = me.body.x, z0 = me.body.z;
   for (let i = 0; i < ticks(0.4); i++) send(1, 0, AIM);
   check(Math.hypot(me.body.x - x0, me.body.z - z0) < 0.01, `server: aiming right doesn't move you (${Math.hypot(me.body.x - x0, me.body.z - z0).toFixed(3)} m)`);
   send(1, 0, 0);
-  const p = I.projectiles[0];
-  check(!!p && p.vx > 5 && Math.abs(p.vz) < 0.01, `server: release → flash flies right (vx=${p?.vx.toFixed(1)}, vz=${p?.vz.toFixed(2)})`);
+  const p = m.items.active[0]?.flight;
+  check(!!p && p.vx > 5 && Math.abs(p.vz) < 0.01, `server: release → Frost flies right (vx=${p?.vx.toFixed(1)}, vz=${p?.vz.toFixed(2)})`);
 }
 
 console.log(failures ? `${failures} FAILURE(S)` : 'ALL PASS');

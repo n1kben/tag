@@ -1,9 +1,11 @@
 import { WebSocket } from 'ws';
-import type { ClientMessage, GameMode, LobbyPlayer, ServerMessage, Standing } from '../shared/protocol';
-import { CHARACTERS, MAX_PLAYERS } from '../shared/constants';
+import type { ClientMessage, LobbyPlayer, ServerMessage, Standing } from '../shared/protocol';
+import { CHARACTERS, MAX_BOTS, MAX_PLAYERS } from '../shared/constants';
+import { DEFAULT_LOADOUT, isLoadout, type Loadout } from '../shared/items';
+import { BOT_KITS } from './bots';
 import { Match } from './match';
 import { roofsForPlayers } from '../shared/map';
-import { encodeSnapshot } from '../shared/wire';
+import { encodeSnapshot, UDP_BUDGET } from '../shared/wire';
 import { rtcSend } from './rtc';
 
 const ADJECTIVES = ['Sneaky', 'Zippy', 'Sly', 'Jolly', 'Turbo', 'Fuzzy', 'Dizzy', 'Lucky', 'Sassy', 'Brave', 'Bouncy', 'Shifty'];
@@ -22,21 +24,20 @@ function generateRoomId(): string {
 const rooms = new Map<string, Room>();
 const roomOf = new Map<WebSocket, Room>();
 
-export function createRoom(ws: WebSocket, practice: boolean, mode: GameMode, bots = 0): Room {
+export function createRoom(ws: WebSocket, practice: boolean, bots = 0, kit?: Loadout): Room {
   let id: string;
   do { id = generateRoomId(); } while (rooms.has(id));
   const room = new Room(id, practice);
-  room.mode = mode;
   rooms.set(id, room);
-  room.join(ws);
+  room.join(ws, kit);
   if (practice) room.startPractice();
   else room.addBots(bots);
   return room;
 }
 
-export function joinRoom(ws: WebSocket, roomId: string): Room | null {
+export function joinRoom(ws: WebSocket, roomId: string, kit?: Loadout): Room | null {
   const room = rooms.get(roomId.toUpperCase());
-  if (!room || !room.join(ws)) return null;
+  if (!room || !room.join(ws, kit)) return null;
   return room;
 }
 
@@ -55,11 +56,11 @@ export class Room {
   private lastStandings?: Standing[];
   private nextId = 1;
   private cleanup: ReturnType<typeof setTimeout> | null = null;
-  mode: GameMode = 'tag';
+  private matchId = 0;
 
   constructor(readonly id: string, readonly practice: boolean) {}
 
-  join(ws: WebSocket): boolean {
+  join(ws: WebSocket, kit?: Loadout): boolean {
     if (this.roster.length >= MAX_PLAYERS) {
       // Make room by dropping a bot if one is there
       const bot = this.roster.findLast(p => p.bot);
@@ -67,19 +68,15 @@ export class Room {
       this.roster = this.roster.filter(p => p !== bot);
     }
     const p = this.newPlayer(false);
+    if (isLoadout(kit)) p.kit = kit;
     this.roster.push(p);
     this.sockets.set(p.id, ws);
     roomOf.set(ws, this);
     if (this.cleanup) { clearTimeout(this.cleanup); this.cleanup = null; }
     this.sendTo(p.id, { type: 'welcome', roomId: this.id, playerId: p.id, practice: this.practice });
     if (this.match) {
-      // Late join: spectate until the next round assigns a team
-      const mp = this.match.addPlayer(p);
-      if (this.match.mode === 'tag') {
-        const live = this.match.players.filter(q => q.connected);
-        mp.role = live.filter(q => q.role === 'tagger').length * 2 < live.length - 1 ? 'tagger' : 'runner';
-      }
-      this.sendTo(p.id, { type: 'match_start', roster: this.roster, rounds: 0, mode: this.match.mode, roofs: this.match.map.roofIds });
+      this.match.addPlayer(p);
+      this.sendTo(p.id, { type: 'match_start', roster: this.roster, matchId: this.matchId, roofs: this.match.map.roofIds });
     }
     this.broadcastLobby();
     return true;
@@ -116,14 +113,9 @@ export class Room {
         break;
       case 'profile':
         if (this.match) return;
+        if (isLoadout(msg.kit)) me.kit = msg.kit;
         if (typeof msg.name === 'string' && msg.name.trim()) me.name = msg.name.trim().slice(0, 16);
         if (Number.isInteger(msg.character)) me.character = ((msg.character! % CHARACTERS.length) + CHARACTERS.length) % CHARACTERS.length;
-        this.broadcastLobby();
-        break;
-      case 'mode':
-        if (this.match || (msg.mode !== 'tag' && msg.mode !== 'dm')) return;
-        if (msg.mode !== this.mode) for (const p of this.roster) if (!p.bot) p.ready = false; // ready for these rules only
-        this.mode = msg.mode;
         this.broadcastLobby();
         break;
       case 'ready':
@@ -133,7 +125,7 @@ export class Room {
         this.maybeStart();
         break;
       case 'add_bot':
-        if (this.match || this.roster.length >= MAX_PLAYERS) return;
+        if (this.match || this.roster.length >= MAX_PLAYERS || this.roster.filter(p => p.bot).length >= MAX_BOTS) return;
         this.roster.push(this.newPlayer(true));
         this.broadcastLobby();
         this.maybeStart();
@@ -150,7 +142,7 @@ export class Room {
 
   /** PLAY VS BOTS: a lobby that starts with bots in it. */
   addBots(n: number): void {
-    for (let i = 0; i < Math.min(n, 9) && this.roster.length < MAX_PLAYERS; i++) this.roster.push(this.newPlayer(true));
+    for (let i = 0; i < Math.min(n, MAX_BOTS) && this.roster.length < MAX_PLAYERS; i++) this.roster.push(this.newPlayer(true));
     if (n > 0) this.broadcastLobby();
   }
 
@@ -160,12 +152,13 @@ export class Room {
   }
 
   private newPlayer(bot: boolean): LobbyPlayer {
-    const used = new Set(this.roster.map(p => p.character));
+    const used = new Set(this.roster.filter(p => p.bot === bot).map(p => p.character));
     const free = CHARACTERS.map((_, i) => i).filter(i => !used.has(i));
-    const character = free.length ? pick(free) : Math.floor(Math.random() * CHARACTERS.length);
+    const character = free.length ? free[0] : Math.floor(Math.random() * CHARACTERS.length);
     return {
       id: this.nextId++,
-      name: `${pick(ADJECTIVES)} ${CHARACTERS[character]}`,
+      name: bot ? `Tin ${this.nextId - 1}` : `${pick(ADJECTIVES)} ${CHARACTERS[character]}`,
+      kit: bot ? BOT_KITS[(this.nextId - 2) % BOT_KITS.length] : DEFAULT_LOADOUT,
       character,
       ready: bot,
       bot,
@@ -186,14 +179,14 @@ export class Room {
         this.lastStandings = standings;
         this.broadcastLobby();
       },
-    }, this.roster, this.mode, roofsForPlayers(this.roster.length)); // one roof per player + the plaza
-    this.broadcastAll({ type: 'match_start', roster: this.roster, rounds: 0, mode: this.mode, roofs: this.match.map.roofIds });
+    }, this.roster, roofsForPlayers(this.roster.length), ++this.matchId);
+    this.broadcastAll({ type: 'match_start', roster: this.roster, matchId: this.matchId, roofs: this.match.map.roofIds });
     this.match.start();
     this.broadcastLobby();
   }
 
   private broadcastLobby(): void {
-    this.broadcastAll({ type: 'lobby', players: this.roster, inMatch: !!this.match, mode: this.mode, lastStandings: this.lastStandings });
+    this.broadcastAll({ type: 'lobby', players: this.roster, inMatch: !!this.match, lastStandings: this.lastStandings });
   }
 
   private broadcastAll(msg: ServerMessage): void {
@@ -207,7 +200,7 @@ export class Room {
     // everything else is JSON on the WebSocket
     if (msg.type === 'snap') {
       const bytes = encodeSnapshot(msg);
-      if (!rtcSend(ws, bytes)) ws.send(bytes);
+      if (bytes.length > UDP_BUDGET || !rtcSend(ws, bytes)) ws.send(bytes);
     } else ws.send(JSON.stringify(msg));
   }
 }

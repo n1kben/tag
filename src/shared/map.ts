@@ -1,12 +1,5 @@
-import { ROUND_TIME, MIN_ROUND_TIME } from './constants';
-// "Rooftops" — a city of flat roofs over a misty drop, laid out like tag/awp_rooftops.
-// Every roof is the same height: the skill is timing jumps across the alleys and through the
-// obstacles. Obstacles come in exactly two heights so they read at a glance:
-//   LOW  (crates, AC units, vents, ducts, low walls, hedges ≤ 0.85): always jumpable
-//   TALL (water tanks, stair huts, chimneys, stalls ≥ 2): run around them
-// Each roof gets a maze-like layout that never seals a path, with a clear strip along the edges
-// for run-ups. One authoritative definition: physics, prediction, rendering and bots all read this.
-
+// Toybox Towers. Low obstacles are jumpable, clip ladders lead to high routes
+// or let a falling player scramble back from an alley.
 export type RoofStyle = 'cream' | 'terra' | 'mint' | 'garden' | 'plaza' | 'tower';
 
 export interface Building {
@@ -34,6 +27,13 @@ export interface Bridge {
   h: number;
 }
 
+export interface Ladder {
+  x: number;
+  z: number; // front face, climb toward -Z
+  foot: number;
+  top: number;
+}
+
 export interface Bunting {
   ax: number; az: number; bx: number; bz: number; base: number;
 }
@@ -45,6 +45,7 @@ export interface Solid {
 }
 
 export const ROOF_H = 0;
+export const DRUM_HEIGHT = 0.25;
 export const LOW_MAX = 0.85; // anything at or below this is meant to be jumped
 export const TALL_MIN = 2; // anything at or above this is meant to be run around
 
@@ -138,7 +139,7 @@ const LAYOUTS: Record<string, Piece[]> = {
     { k: 'chimney', at: [0.96, 0.92] },
     { k: 'vent', at: [0.04, 0.92] },
   ],
-  // Hedge rows (the trailer's grass tufts, now a low hedge maze)
+  // Parallel books leave chicanes with low shortcuts.
   hedges: [
     { k: 'hedge', along: [0, 0.6], v: 0.15 },
     { k: 'hedge', along: [0.4, 1], v: 0.5 },
@@ -157,8 +158,8 @@ const LAYOUTS: Record<string, Piece[]> = {
 
 const LAYOUT_FOR: Record<number, keyof typeof LAYOUTS> = {
   0: 'ducts', 1: 'courtyard', 2: 'hedges', 3: 'hedges', 4: 'slalom',
-  5: 'hedges', 6: 'slalom', 8: 'yard', 9: 'ducts',
-  10: 'courtyard', 11: 'hedges', 12: 'slalom', 13: 'hedges', 14: 'ducts',
+  5: 'hedges', 6: 'courtyard', 8: 'yard', 9: 'ducts',
+  10: 'courtyard', 11: 'hedges', 12: 'courtyard', 13: 'hedges', 14: 'ducts',
   15: 'yard', 16: 'hedges', 17: 'courtyard',
 };
 
@@ -216,7 +217,7 @@ function layoutProps(b: Building, pieces: Piece[]): Prop[] {
     }
   }
   // Fill open space with low clutter: more to hop over, still room to weave through
-  const target = out.length + Math.floor((lenU * lenV) / 14);
+  const target = out.length + Math.floor((lenU * lenV) / 32);
   for (let tries = 0; tries < 300 && out.length < target; tries++) {
     const kind = FILL[Math.floor(rng() * FILL.length)];
     const [sw, sd, h] = PROP_SIZE[kind];
@@ -228,24 +229,29 @@ function layoutProps(b: Building, pieces: Piece[]): Prop[] {
   return out;
 }
 
-// The plaza is the spawn: open middle, low planters and crates around it
+// A pair of high forts straddle the western alley. A full jump crosses their lids.
+// A runner can also bail from either ladder and stomp the first pursuer.
 const PLAZA_PROPS: Prop[] = ([
-  ['hedge', -4.2, -6.2, 3.6, 0.9], ['hedge', 4.2, -6.2, 3.6, 0.9],
+  ['hut', -7.25, -5.72, 2.8, 2.5], ['ac', -3.84, -6.97, 2.36, 1.15], ['hedge', 4.2, -6.2, 3.6, 0.9],
   ['hedge', -4.2, 0.2, 3.6, 0.9], ['hedge', 4.2, 0.2, 3.6, 0.9],
-  ['crate', -7, -3, 1.6, 1.6], ['crate', 7, -3, 1.6, 1.6],
-  ['chimney', 7.3, 2.2, 1.0, 1.0], ['vent', -7.4, 2.3, 0.6, 0.6],
+  ['vent', -5.33, -2.7, 0.6, 0.6], ['crate', 7, -3, 1.6, 1.6],
+  ['crate', 7.1, 1.77, 1.58, 1.43], ['vent', -7.4, 2.3, 0.6, 0.6],
 ] as [PropKind, number, number, number, number][]).map(([kind, x, z, w, d]) => ({ kind, x, z, w, d, h: PROP_SIZE[kind][2], base: ROOF_H }));
 
 // Each roof's obstacles, computed once and seeded by roof id: a roof looks the same at every map size
-const ROOF_PROPS = new Map<number, Prop[]>(BUILDINGS.map(b =>
-  [b.id, b.style === 'plaza' ? PLAZA_PROPS : layoutProps(b, LAYOUTS[LAYOUT_FOR[b.id]])]));
+const ROOF_PROPS = new Map<number, Prop[]>(BUILDINGS.map(b => {
+  if (b.style === 'plaza') return [b.id, PLAZA_PROPS];
+  const props = layoutProps(b, LAYOUTS[LAYOUT_FOR[b.id]]);
+  if (b.id !== 6) return [b.id, props];
+  const fort: Prop = { kind: 'hut', x: -12.25, z: -5.72, w: 2.8, d: 2.5, h: 2.4, base: b.h };
+  // Clear a run-up in front of the binder clips.
+  const approach = { ...fort, z: fort.z + .8, d: fort.d + 1.6 };
+  return [b.id, [fort, ...props.filter(p => clearOf(p, [approach], 1.05))]];
+}));
 
-const ALL_BUNTINGS: Bunting[] = [
-  { ax: -8, az: -8.8, bx: 8, bz: -8.8, base: ROOF_H },
-  { ax: -5, az: -12.5, bx: 5, bz: -12.5, base: ROOF_H },
-  { ax: 12, az: 3.5, bx: 23, bz: 3.5, base: ROOF_H },
-  { ax: -2, az: 24.5, bx: 14, bz: 24.5, base: ROOF_H },
-];
+const ALL_BUNTINGS: Bunting[] = BUILDINGS.filter(b => b.id % 2 === 1).map(b => ({
+  ax: b.x0 + .48, az: b.z1 + .095, bx: (b.x0+b.x1)/2 - 2.26, bz: b.z1 + .095, base: b.h,
+}));
 
 export const MAP_BOUNDS = { x0: -36, z0: -27, x1: 36, z1: 27 };
 export const PLAZA_ID = 7;
@@ -268,6 +274,8 @@ export class GameMap {
   readonly props: Prop[];
   readonly buntings: Bunting[];
   readonly solids: Solid[];
+  readonly ladders: Ladder[];
+  readonly drums: { x: number; z: number }[];
 
   constructor(readonly roofIds: number[]) {
     const ids = new Set(roofIds);
@@ -275,12 +283,28 @@ export class GameMap {
     // Planks only if every roof they touch is in play
     this.bridges = BRIDGES.filter(br => BUILDINGS.filter(b => overlaps(br, b)).every(b => ids.has(b.id)));
     this.props = this.buildings.flatMap(b => ROOF_PROPS.get(b.id)!);
-    this.buntings = ALL_BUNTINGS.filter(bt => this.buildingAt(bt.ax, bt.az) && this.buildingAt(bt.bx, bt.bz));
+    this.buntings = ALL_BUNTINGS.filter(bt => this.buildingAt(bt.ax, bt.az - .2));
+    this.drums = ids.has(PLAZA_ID) ? [{ x: -4.08, z: -4.82 }, { x: 1.65, z: 1.6 }] : [];
+    for (const b of this.buildings) {
+      if (b.style === 'plaza' || b.id % 2 !== 0) continue;
+      const x = b.id % 4 === 0 ? b.x0 + 1.15 : b.x1 - 1.15;
+      const z = (b.z0 + b.z1) / 2;
+      if (!this.props.some(p => Math.abs(p.x - x) < p.w / 2 + 1 && Math.abs(p.z - z) < p.d / 2 + 1)) this.drums.push({ x, z });
+    }
+    this.ladders = [
+      ...this.props.filter(p => p.h >= TALL_MIN && p.w > 1).map(p =>
+        ({ x: p.x, z: p.z + p.d / 2, foot: p.base, top: p.base + p.h })),
+      ...this.buildings.map(b => ({ x: (b.x0 + b.x1) / 2 - 1.6, z: b.z1, foot: b.h - 3.2, top: b.h })),
+    ];
     this.solids = [
       ...this.buildings.map(b => ({ x0: b.x0, z0: b.z0, x1: b.x1, z1: b.z1, top: b.h })),
       ...this.bridges.map(b => ({ x0: b.x0, z0: b.z0, x1: b.x1, z1: b.z1, top: b.h })),
       ...this.props.map(p => ({ x0: p.x - p.w / 2, z0: p.z - p.d / 2, x1: p.x + p.w / 2, z1: p.z + p.d / 2, top: p.base + p.h })),
     ];
+  }
+
+  drumAt(x: number, z: number): boolean {
+    return this.drums.some(d => (x - d.x) ** 2 + (z - d.z) ** 2 < 1.1 ** 2);
   }
 
   buildingAt(x: number, z: number): Building | undefined {
@@ -298,18 +322,18 @@ export class GameMap {
         h = s.top;
       }
     }
-    return h;
+    return h === ROOF_H && this.drumAt(x, z) ? DRUM_HEIGHT : h;
   }
 
   /** Line of sight between two points: blocked by any solid rising above the sight line
    * (walls, hedges, tanks, huts). Grenades and slashes need it. */
-  lineOfSight(ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+  lineOfSight(ax: number, ay: number, az: number, bx: number, by: number, bz: number, broken?: ReadonlySet<number>): boolean {
     const dx = bx - ax, dy = by - ay, dz = bz - az;
     const len = Math.hypot(dx, dz);
     const steps = Math.max(2, Math.ceil(len / 0.25));
     for (let i = 1; i < steps; i++) {
       const t = i / steps;
-      if (this.heightAt(ax + dx * t, az + dz * t) > ay + dy * t - 0.05) return false;
+      if (this.heightAt(ax + dx * t, az + dz * t, broken) > ay + dy * t - 0.05) return false;
     }
     return true;
   }
@@ -330,10 +354,10 @@ export function mapFor(roofIds: number[]): GameMap {
 export const FULL_MAP = mapFor(BUILDINGS.map(b => b.id));
 
 // ── Map size per player count ─────────────────────────────────────────────
-// One roof per player plus the plaza (min 5 roofs), grown outward from the plaza through
+// About two players per roof, grown outward from the plaza through
 // jumpable gaps/planks so the play area is always one connected patch.
 export const MIN_ROOFS = 5;
-export const ROOFS_PER_PLAYER = 1.25; // roofs added per player, on top of the plaza (1.0 got too crowded for runners)
+export const ROOFS_PER_PLAYER = 0.48; // keep the pack close enough to interact
 const JUMPABLE_GAP = 3.4;
 
 function gapBetween(a: Building, b: Building): number {
@@ -343,12 +367,6 @@ function gapBetween(a: Building, b: Building): number {
 function linked(a: Building, b: Building): boolean {
   if (gapBetween(a, b) <= JUMPABLE_GAP) return true;
   return BRIDGES.some(br => overlaps(br, a) && overlaps(br, b));
-}
-
-/** Tag round length for a map: less ground to cover = less time to survive. */
-export function roundTimeFor(map: GameMap): number {
-  const t = (map.buildings.length - MIN_ROOFS) / (BUILDINGS.length - MIN_ROOFS);
-  return Math.round(MIN_ROUND_TIME + Math.max(0, Math.min(1, t)) * (ROUND_TIME - MIN_ROUND_TIME));
 }
 
 export function roofsForPlayers(players: number, perPlayer = ROOFS_PER_PLAYER): number[] {
@@ -369,9 +387,5 @@ export function roofsForPlayers(players: number, perPlayer = ROOFS_PER_PLAYER): 
 }
 
 // ── Spawns ────────────────────────────────────────────────────────────────
-// Taggers start together on the plaza; runners scatter from the plaza edges.
-export const TAGGER_SPAWNS: [number, number][] = [[-2, -3], [2, -3], [-2, -1], [2, -1], [0, -5]];
-// Runners start in the rows outside the plaza planters, a hop away from the alleys
-export const RUNNER_SPAWNS: [number, number][] = [
-  [-6, 1.9], [6, 1.9], [-6, -7.9], [6, -7.9], [0, 1.9], [0, -7.9], [-3, 1.9], [3, 1.9], [-3, -7.9], [3, -7.9],
-];
+// The first four friends see one another at the start of each half.
+export const CREW_SPAWNS: [number, number][] = [[-.93, -3.97], [1.01, -3.91], [-1.12,-2.14], [1.17,-2.11]];

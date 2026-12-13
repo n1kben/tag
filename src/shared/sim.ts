@@ -1,14 +1,13 @@
 import {
   PLAYER_RADIUS, STEP_HEIGHT, RUN_SPEED, GROUND_ACCEL, GROUND_DECEL, AIR_CONTROL, GRAVITY, FALL_GRAVITY,
   JUMP_VELOCITY, JUMP_CUT, COYOTE_TIME, JUMP_BUFFER, HOP_WINDOW, HOP_GAIN, HOP_MAX, STAB_COOLDOWN, LUNGE_SPEED, LUNGE_TIME,
-  CHILL_SPEED, PLAYER_HEIGHT, HEAD_JUMP_BOOST, STOMP_BOUNCE, STOMP_MIN_SPEED, BONK_BOUNCE, BONK_KNOCKBACK,
+  TICK_RATE, CHILL_SPEED, PLAYER_HEIGHT, HEAD_JUMP_BOOST, STOMP_BOUNCE, STOMP_MIN_SPEED, BONK_BOUNCE, BONK_KNOCKBACK,
 } from './constants';
+import { CHARGE_TICKS, DEFAULT_LOADOUT, ITEMS, SLOT_BUTTONS, TAP_TICKS, type ItemId, type Loadout } from './items';
 import type { GameMap } from './map';
 
 export const BTN_JUMP = 1;
-export const BTN_ACTION = 2; // tagger: slash · runner: hold to aim grenade, release to throw
-export const BTN_FLASH = 8; // with ACTION (J): a runner aims a flash
-export const BTN_FROST = 16; // with ACTION (K): a runner aims a frost
+export const BTN_ACTION = 2; // close-range tag
 
 export interface Input {
   mx: number; // stick, -1..1, already length ≤ 1
@@ -30,6 +29,14 @@ export interface Body {
   attackCd: number;
   lunge: number;
   prevB: number;
+  cooldowns: [number, number, number]; // fixed ticks, exactly replayed on the client
+  aimSlot: number;
+  aimTicks: number;
+  guard: number;
+  rush: number;
+  impulse: number; // ticks of committed horizontal motion (dash or knockback)
+  diving: boolean;
+  climbing: boolean;
   onHead: boolean; // standing on another player (jumping from here is a boost)
   hop: number; // bunny-hop speed multiplier: 1 normal, up to HOP_MAX
 }
@@ -45,7 +52,8 @@ export interface Status {
   role: Role;
   frozen: boolean;
   chilled: boolean;
-  locked: boolean; // head start for taggers / dead / round over
+  kit?: Loadout;
+  locked: boolean; // countdown, dead or time up
 }
 
 export interface StepEvents {
@@ -54,6 +62,8 @@ export interface StepEvents {
   lunged: boolean;
   pressed: number; // buttons that went down this step
   released: number;
+  used: { kind: ItemId; held: number }[];
+  bouncedOff: number | null;
   stomped: number | null; // id of the enemy whose head we landed on
 }
 
@@ -61,12 +71,13 @@ export function newBody(map: GameMap, x: number, z: number): Body {
   return {
     x, y: map.heightAt(x, z), z, vx: 0, vy: 0, vz: 0, facing: 0,
     grounded: true, airTime: 0, groundTime: 1, jumpBuf: 0, rising: false,
+    cooldowns: [0, 0, 0], aimSlot: -1, aimTicks: 0, guard: 0, rush: 0, impulse: 0, diving: false, climbing: false,
     attackCd: 0, lunge: 0, prevB: 0, onHead: false, hop: 1,
   };
 }
 
 export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: number, dyn?: Dyn): StepEvents {
-  const ev: StepEvents = { jumped: false, landed: 0, lunged: false, pressed: 0, released: 0, stomped: null };
+  const ev: StepEvents = { jumped: false, landed: 0, lunged: false, pressed: 0, released: 0, used: [], bouncedOff: null, stomped: null };
   ev.pressed = input.b & ~s.prevB;
   ev.released = s.prevB & ~input.b;
   s.prevB = input.b;
@@ -74,15 +85,20 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
   s.attackCd = Math.max(0, s.attackCd - dt);
   s.lunge = Math.max(0, s.lunge - dt);
 
-  const canAct = !st.locked && !st.frozen;
+  s.guard = Math.max(0, s.guard - 1);
+  s.rush = Math.max(0, s.rush - 1);
+  s.impulse = Math.max(0, s.impulse - 1);
+  const canAct = !st.locked && !st.frozen && !s.diving;
   let mx = canAct ? input.mx : 0;
   let mz = canAct ? input.mz : 0;
   const len = Math.hypot(mx, mz);
   if (len > 1) { mx /= len; mz /= len; }
   if (len > 0.2) s.facing = Math.atan2(mx, mz);
 
-  // Stab = short committed lunge (Boomerang Fu slash), server resolves the hit
-  if (canAct && st.role === 'tagger' && (ev.pressed & BTN_ACTION) && s.attackCd <= 0) {
+  if (st.role === 'runner') stepKit(s, ev, st.kit ?? DEFAULT_LOADOUT, canAct);
+
+  // A short, committed reach. The server resolves contact.
+  if (canAct && !s.impulse && st.role === 'tagger' && (ev.pressed & BTN_ACTION) && s.attackCd <= 0) {
     s.attackCd = STAB_COOLDOWN;
     s.lunge = LUNGE_TIME;
     ev.lunged = true;
@@ -94,19 +110,23 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
   }
 
   // Horizontal: snap up to speed, short slide when letting go, near-full steering in the air
-  if (s.lunge <= 0) {
-    // Runners charging a throw plant their feet: the move keys only turn them to aim
-    const aiming = st.role === 'runner' && (input.b & BTN_ACTION) !== 0;
-    const cap = aiming ? 0 : RUN_SPEED * (st.chilled ? CHILL_SPEED : 1) * s.hop;
+  if (s.lunge <= 0 && !s.impulse && !s.diving) {
+    const aiming = s.aimSlot >= 0;
+    const cap = aiming ? 0 : RUN_SPEED * (st.chilled ? CHILL_SPEED : 1) * s.hop * (s.rush ? 1.4 : 1);
     const tx = mx * cap, tz = mz * cap;
     if (s.grounded) {
-      const k = 1 - Math.exp(-(len > 0.2 && !aiming ? GROUND_ACCEL : GROUND_DECEL) * dt);
+      // Dropping a quick throw behind you mustn't cost you the run-up to a jump.
+      // Preserve forward momentum during the tap. Turning to aim still plants you.
+      const glide = aiming && s.aimTicks <= TAP_TICKS && s.vx * mx + s.vz * mz > 0;
+      const rate = aiming ? (glide ? 0 : 12) : len > 0.2 ? GROUND_ACCEL : GROUND_DECEL;
+      const k = 1 - Math.exp(-rate * dt);
       s.vx += (tx - s.vx) * k;
       s.vz += (tz - s.vz) * k;
     } else if (len > 0.2 && !aiming) {
-      // Steer freely, but never brake below the speed you jumped with
+      // Preserve speed through a turn. A hard reversal must let the velocity
+      // pass through zero, even on a keyboard with just one axis held.
       const k = 1 - Math.exp(-AIR_CONTROL * dt);
-      const oldSpeed = Math.hypot(s.vx, s.vz);
+      const oldSpeed = s.vx * tx + s.vz * tz < 0 ? 0 : Math.hypot(s.vx, s.vz);
       s.vx += (tx - s.vx) * k;
       s.vz += (tz - s.vz) * k;
       const newSpeed = Math.hypot(s.vx, s.vz);
@@ -114,7 +134,46 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
       if (newSpeed < keep && newSpeed > 1e-6) { s.vx *= keep / newSpeed; s.vz *= keep / newSpeed; }
     }
   }
-  if (st.frozen) { s.vx = 0; s.vz = 0; s.hop = 1; }
+  if (st.frozen) { s.vx = 0; s.vz = 0; s.hop = 1; s.jumpBuf = 0; s.impulse = 0; }
+
+  // Push into a yellow ladder to climb, release to hang. Jump, steer away,
+  // freeze or take a hit to detach. A falling runner can catch the lower rungs.
+  const ladder = canAct && !s.impulse && !s.rising && (s.climbing || mz < -0.35)
+    ? map.ladders?.find(l => Math.abs(s.x - l.x) < 0.63 && s.z >= l.z && s.z < l.z + 0.71
+      && s.y >= l.foot - 0.1 && s.y < l.top - STEP_HEIGHT) : undefined;
+  s.climbing = !!ladder && mz < 0.25 && Math.abs(mx) < 0.85;
+  if (ladder && s.climbing && !(ev.pressed & BTN_JUMP)) {
+    s.x += (ladder.x - s.x) * 0.35;
+    s.z = ladder.z + PLAYER_RADIUS;
+    s.vx = s.vz = 0;
+    // A lower ladder is a recovery, so it carries you back into play once
+    // grabbed. On forts you can hang, sell a climb and spring sideways.
+    const climb = ladder.foot < 0 ? 1 : Math.max(0, -mz);
+    s.vy = climb * (st.chilled ? 2.8 : 5.7);
+    s.y += s.vy * dt;
+    s.grounded = s.onHead = false;
+    s.airTime = 0;
+    if (s.y >= ladder.top - STEP_HEIGHT) {
+      s.y = ladder.top;
+      s.z = ladder.z - 0.06;
+      s.grounded = true;
+      s.climbing = false;
+      s.vy = 0;
+      s.groundTime = 0;
+    }
+    if (dyn) {
+      ev.bouncedOff = collideBodies(s, dyn, st.role);
+      collideWalls(map, s, dyn.broken);
+    }
+    return ev;
+  }
+  if (ladder && ev.pressed & BTN_JUMP) {
+    s.climbing = false;
+    s.vy = 0;
+    s.airTime = 0;
+    s.vx = mx * RUN_SPEED;
+    s.vz = mz * RUN_SPEED;
+  }
 
   // Jump with a short buffer (a press just before touching down fires on landing) + coyote time
   if (s.grounded) s.groundTime += dt; else s.airTime += dt;
@@ -122,12 +181,13 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
   else s.jumpBuf = Math.max(0, s.jumpBuf - dt);
   if (s.grounded && s.groundTime > HOP_WINDOW) s.hop = 1; // lingered on the ground: hop speed gone
 
-  if (s.jumpBuf > 0 && (s.grounded || s.airTime < COYOTE_TIME) && s.vy <= 0.01) {
+  if (canAct && s.jumpBuf > 0 && (s.grounded || s.airTime < COYOTE_TIME) && s.vy <= 0.01) {
     // Hopping again right as you land builds speed (bunny hop)
     if (s.grounded && s.groundTime <= HOP_WINDOW) s.hop = Math.min(HOP_MAX, s.hop + HOP_GAIN);
-    s.vy = JUMP_VELOCITY * (s.onHead ? HEAD_JUMP_BOOST : 1); // off a teammate's head = boost
+    const drum = s.y < STEP_HEIGHT && map.drumAt?.(s.x, s.z);
+    s.vy = JUMP_VELOCITY * (s.onHead ? HEAD_JUMP_BOOST : drum ? 1.67 : 1);
     s.onHead = false;
-    s.rising = true;
+    s.rising = !drum;
     s.grounded = false;
     s.airTime = COYOTE_TIME;
     s.jumpBuf = 0;
@@ -143,8 +203,11 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
   // Integrate horizontal, then push out of anything taller than a step
   s.x += s.vx * dt;
   s.z += s.vz * dt;
-  collideWalls(map, s);
-  if (dyn) collideBodies(s, dyn);
+  collideWalls(map, s, dyn?.broken);
+  if (dyn) {
+    ev.bouncedOff = collideBodies(s, dyn, st.role);
+    collideWalls(map, s, dyn.broken);
+  }
 
   // Vertical: the ground is the map (minus broken planks) or a head we're above
   let ground = map.heightAt(s.x, s.z, dyn?.broken);
@@ -176,6 +239,8 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
       } else if (onHeadNow && head!.role !== st.role) {
         // Tagger on a runner's head: bonk, knocked back the way they came (no standing on runners)
         s.y = ground;
+        ev.bouncedOff = head!.id;
+        s.impulse = 9;
         s.vy = BONK_BOUNCE;
         s.vx *= -BONK_KNOCKBACK;
         s.vz *= -BONK_KNOCKBACK;
@@ -193,6 +258,11 @@ export function stepBody(map: GameMap, s: Body, input: Input, st: Status, dt: nu
     }
   }
   s.onHead = s.grounded && onHeadNow;
+  if (s.diving && (s.grounded || ev.stomped !== null)) {
+    s.diving = false;
+    ev.used.push({ kind: 'dive', held: Math.max(0, ev.landed - 9) });
+    ev.landed = 0;
+  }
 
   return ev;
 }
@@ -209,7 +279,8 @@ function headUnder(s: Body, dyn: Dyn): Dyn['bodies'][number] | null {
 }
 
 /** Other players are solid cylinders: push out of any we overlap in height. */
-function collideBodies(s: Body, dyn: Dyn): void {
+function collideBodies(s: Body, dyn: Dyn, role: Role): number | null {
+  let blocker: number | null = null;
   const min = PLAYER_RADIUS * 2;
   for (const o of dyn.bodies) {
     if (s.y >= o.y + PLAYER_HEIGHT - 0.1 || o.y >= s.y + PLAYER_HEIGHT - 0.1) continue; // one is on top of the other
@@ -220,15 +291,19 @@ function collideBodies(s: Body, dyn: Dyn): void {
     s.x = o.x + nx * min;
     s.z = o.z + nz * min;
     const vn = s.vx * nx + s.vz * nz;
+    if (!s.grounded && vn < -1.6 && role === 'tagger' && o.role === 'runner') blocker = o.id;
     if (vn < 0) { s.vx -= vn * nx; s.vz -= vn * nz; } // stop dead against them (no sliding through)
   }
+  return blocker;
 }
 
-function collideWalls(map: GameMap, s: Body): void {
+function collideWalls(map: GameMap, s: Body, broken?: ReadonlySet<number>): void {
   const r = PLAYER_RADIUS;
   for (let iter = 0; iter < 3; iter++) {
     let moved = false;
-    for (const w of map.solids) {
+    for (let i = 0; i < map.solids.length; i++) {
+      const w = map.solids[i];
+      if (broken?.size && broken.has(i - map.buildings.length)) continue;
       if (w.top <= s.y + STEP_HEIGHT) continue;
       const cx = Math.max(w.x0, Math.min(s.x, w.x1));
       const cz = Math.max(w.z0, Math.min(s.z, w.z1));
@@ -258,5 +333,59 @@ function collideWalls(map: GameMap, s: Body): void {
 }
 
 export function copyBody(s: Body): Body {
-  return { ...s };
+  return { ...s, cooldowns: [...s.cooldowns] };
+}
+
+function stepKit(s: Body, ev: StepEvents, kit: Loadout, canAct: boolean): void {
+  for (let i = 0; i < kit.length; i++) {
+    if (s.cooldowns[i] > 0) s.cooldowns[i]--;
+  }
+  if (!canAct) {
+    s.aimSlot = -1;
+    s.aimTicks = 0;
+    return;
+  }
+  if (s.aimSlot >= 0) {
+    if (ev.released & SLOT_BUTTONS[s.aimSlot]) {
+      const kind = kit[s.aimSlot];
+      ev.used.push({ kind, held: s.aimTicks });
+      s.cooldowns[s.aimSlot] = ITEMS[kind].cooldown * TICK_RATE;
+      s.aimSlot = -1;
+      s.aimTicks = 0;
+    } else s.aimTicks = Math.min(CHARGE_TICKS, s.aimTicks + 1);
+  }
+  for (let i = 0; i < kit.length; i++) {
+    if (!(ev.pressed & SLOT_BUTTONS[i]) || s.cooldowns[i]) continue;
+    const kind = kit[i];
+    if (ITEMS[kind].style === 'throw') {
+      if (s.aimSlot < 0) { s.aimSlot = i; s.aimTicks = 1; }
+      continue;
+    }
+    s.cooldowns[i] = ITEMS[kind].cooldown * TICK_RATE;
+    switch (kind) {
+      case 'dash':
+        s.vx = Math.sin(s.facing) * 16;
+        s.vz = Math.cos(s.facing) * 16;
+        s.impulse = 11;
+        if (!s.grounded) s.vy = Math.max(1.5, s.vy);
+        break;
+      case 'leap':
+        s.vy = JUMP_VELOCITY * 1.2;
+        s.grounded = s.rising = s.onHead = s.diving = false;
+        s.airTime = COYOTE_TIME;
+        break;
+      case 'rush': s.rush = 2 * TICK_RATE; break;
+      case 'guard': s.guard = TICK_RATE / 2; break;
+      case 'dive':
+        if (!s.grounded) {
+          s.diving = true;
+          s.rising = false;
+          s.vy = -9;
+          s.vx = s.vz = 0;
+          continue; // impact is emitted on landing
+        }
+        break;
+    }
+    ev.used.push({ kind, held: 0 });
+  }
 }

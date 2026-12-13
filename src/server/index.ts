@@ -91,11 +91,11 @@ function dispatch(ws: WebSocket, msg: ClientMessage): void {
       break;
     case 'create_room':
       leaveRoom(ws);
-      createRoom(ws, !!msg.practice, msg.mode === 'dm' ? 'dm' : 'tag', Number(msg.bots) || 0);
+      createRoom(ws, !!msg.practice, Number(msg.bots) || 0, msg.kit);
       break;
     case 'join_room':
       leaveRoom(ws);
-      if (!joinRoom(ws, String(msg.roomId))) {
+      if (!joinRoom(ws, String(msg.roomId), msg.kit)) {
         ws.send(JSON.stringify({ type: 'error', msg: 'Room not found or full' }));
       }
       break;
@@ -107,6 +107,9 @@ function dispatch(ws: WebSocket, msg: ClientMessage): void {
       rtcStart(ws, m => ws.send(JSON.stringify(m)), data => {
         for (const i of decodeInputs(data)) findRoom(ws)?.handle(ws, { type: 'input', ...i });
       });
+      break;
+    case 'rtc_stop':
+      rtcClose(ws);
       break;
     case 'rtc_answer':
     case 'rtc_ice':

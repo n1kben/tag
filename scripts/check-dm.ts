@@ -1,72 +1,91 @@
-// Invariant checks for team Deathmatch over full bot matches: team sizes stay fixed, a catch swaps
-// exactly that pair, the caught runner comes back as a tagger, runners earn survival points.
-// Run: npx tsx scripts/check-dm.ts [bots=6] [matches=3]
+// Match lifecycle, join/leave, timing and standings, with and without bots.
+import assert from 'node:assert/strict';
 import { Match } from '../src/server/match';
+import { newBody, BTN_ACTION } from '../src/shared/sim';
+import { compareScores, emptyScore, type GameEvent, type LobbyPlayer } from '../src/shared/protocol';
+import { COUNTDOWN, HALF_TIME, RESPAWN_TIME, TICK_RATE, RESULT_TIME } from '../src/shared/constants';
 import { roofsForPlayers } from '../src/shared/map';
-import type { GameEvent, LobbyPlayer } from '../src/shared/protocol';
+import { DEFAULT_LOADOUT } from '../src/shared/items';
 
-const n = Number(process.argv[2] ?? 6), runs = Number(process.argv[3] ?? 3);
-let failures = 0;
-const fail = (msg: string) => { if (failures++ < 10) console.log('FAIL', msg); };
+const player = (id: number, bot=false): LobbyPlayer => ({ id, name:'Friend '+id, character: id%8, bot, kit: DEFAULT_LOADOUT, ready: true });
+const friends = [1,2,3,4].map(id => player(id));
+const robots = Array.from({ length: 15 },(_,i) => player(i+5,true));
+const events: GameEvent[] = [];
+let results = 0;
+const m = new Match({
+  send(id,msg) { if (id === 1 && msg.type === 'ev') events.push(...msg.events); },
+  onMatchEnd(rows) { assert.equal(rows.length, 4); results++; },
+}, [...friends, ...robots], roofsForPlayers(19));
 
-for (let run = 0; run < runs; run++) {
-  const roster: LobbyPlayer[] = Array.from({ length: n }, (_, i) => ({ id: i + 1, name: `b${i + 1}`, character: i, ready: true, bot: true }));
-  roster.push({ id: 99, name: 'watcher', character: 9, ready: true, bot: false }); // receives events
-  const events: GameEvent[] = [];
-  let ended = false;
-  const m = new Match({
-    send(_id, msg) {
-      if (msg.type === 'ev') events.push(...msg.events);
-      if (msg.type === 'match_end') ended = true;
-    },
-    onMatchEnd() {},
-  }, roster, 'dm', roofsForPlayers(roster.length));
-  const I = m as unknown as { step(): void; startRound(first: boolean): void };
-  I.startRound(true);
-  // The silent "human" is a dead bystander: keep them out of play
-  const w = m.players.find(p => p.id === 99)!;
-  w.connected = false;
-  w.alive = false; // spawned by startRound; bench them so bots can't catch the bystander
-  const taggers0 = m.players.filter(p => p.connected && p.role === 'tagger').length;
+m.startHalf(1);
+assert.ok(m.players.every(p => p.role === (p.bot ? 'runner' : 'tagger')));
+const run = (n: number) => { for (let i=0; i<n; i++) m.step(); };
+const spots = m.players.map(p => [p.body.x, p.body.z]);
+run(TICK_RATE*COUNTDOWN-1);
+assert.deepEqual(m.players.map(p => [p.body.x,p.body.z]),spots,'no one runs off during the countdown');
+assert.equal(m.phase,'start');
+run(1);
+assert.equal(m.phase,'chase');
+assert.equal(m.timeLeft, HALF_TIME);
+assert.equal(m.standings().length,4,'only friends compete for survival');
+const [friend,,,,bot] = m.players;
+friend.body = newBody(m.map,0,-3);
+bot.body = newBody(m.map,0,-2.16);
+// The relocation is a fresh spawn. Old positions belong to the previous location.
+bot.hist = [];
+m.pushInput(1,1,{mx:0,mz:1,b:BTN_ACTION},m.tick);
+m.step();
+assert.equal(bot.alive,false,'a close tag counts');
+assert.equal(friend.score.tags,1);
+run(Math.ceil(RESPAWN_TIME*TICK_RATE)+1);
+assert.ok(bot.alive && bot.prot > 0 && bot.role === 'runner' && friend.role === 'tagger');
+m.timeLeft = 1/TICK_RATE;
+m.step();
+assert.equal(m.half,2);
+assert.ok(m.players.every(p => p.alive && p.role === (p.bot ? 'tagger' : 'runner')));
+assert.equal(friend.score.tags,1);
+assert.ok(m.players.every(p => !p.body.cooldowns.some(Boolean)));
+assert.equal(m.items.active.length,0);
+const joiner = m.addPlayer(player(22));
+assert.equal(joiner.role, 'runner');
+run(TICK_RATE*COUNTDOWN);
+assert.equal(joiner.alive,true);
+m.removePlayer(joiner.id);
+assert.equal(m.standings().length,4);
+assert.equal(friend.score.total,1);
+run(11);
+assert.equal(friend.score.life,12);
+assert.equal(friend.score.best,12);
+Object.assign(friend.body,{y:-7,x:80,z:80,grounded:false});
+m.pushInput(1,2,{mx:0,mz:0,b:0});
+m.step();
+assert.equal(friend.alive,false);
+const total = friend.score.total;
+run(Math.floor(.8*TICK_RATE));
+assert.equal(friend.score.total,total,'dead time never counts');
+run(Math.ceil(.4*TICK_RATE));
+assert.equal(friend.alive, true);
+assert.ok(friend.prot > 0);
+assert.equal(friend.role, 'runner');
+assert.ok(events.some(e => e.k === 'kill' && e.id === friend.id && e.runTicks === total));
+assert.ok(friend.score.life < friend.score.total && friend.score.best >= 12);
+assert.ok(events.some(e => e.k === 'spawn' && e.id===1));
+m.timeLeft = 1/TICK_RATE;
+m.step();
+assert.equal(m.phase,'end');
+run(TICK_RATE*RESULT_TIME);
+assert.equal(results,1);
 
-  let drifted = false;
-  let catches = 0, swapsOk = 0, respawnedAsTagger = 0, ticks = 0;
-  const awaitingTaggerRespawn = new Set<number>();
-  while (!ended && ticks < 60 * 60 * 5) {
-    const rolesBefore = new Map(m.players.map(p => [p.id, p.role]));
-    events.length = 0;
-    w.connected = true; // let the watcher receive this tick's events
-    I.step();
-    w.connected = false;
-    ticks++;
-    const taggers = m.players.filter(p => p.connected && p.role === 'tagger').length;
-    if (taggers !== taggers0 && !drifted) {
-      drifted = true;
-      fail(`team size drifted: ${taggers0} → ${taggers} taggers at tick ${ticks}`);
-      for (const p of m.players) if (rolesBefore.get(p.id) !== p.role) console.log(`   ${p.name} ${rolesBefore.get(p.id)} → ${p.role}`);
-      console.log('   events:', JSON.stringify(events.filter(e => e.k === 'kill' || e.k === 'spawn')));
-    }
-    for (const e of events) {
-      if (e.k === 'kill' && e.by !== null && rolesBefore.get(e.by) === 'tagger' && rolesBefore.get(e.id) === 'runner') {
-        catches++;
-        const killer = m.players.find(p => p.id === e.by)!, victim = m.players.find(p => p.id === e.id)!;
-        if (killer.role === 'runner' && victim.role === 'tagger' && killer.nades.flash + killer.nades.frost > 0) swapsOk++;
-        else fail(`catch ${e.by}→${e.id} did not swap cleanly`);
-        awaitingTaggerRespawn.add(e.id);
-      }
-      if (e.k === 'spawn' && awaitingTaggerRespawn.delete(e.id)) {
-        const p = m.players.find(q => q.id === e.id)!;
-        if (p.role === 'tagger' && p.nades.flash + p.nades.frost === 0) respawnedAsTagger++;
-        else fail(`caught player ${e.id} respawned as ${p.role}`);
-      }
-    }
-  }
-  const survived = m.players.reduce((s, p) => s + p.survived, 0);
-  if (!ended) fail('match never ended');
-  if (catches === 0) fail('no catches happened');
-  if (survived === 0) fail('no survival points awarded');
-  console.log(`match ${run + 1}: ${(ticks / 60).toFixed(0)}s, taggers fixed at ${taggers0}/${n}, catches ${catches} (clean swaps ${swapsOk}), respawned as tagger ${respawnedAsTagger}, survival points ${survived}`);
-  console.log('  standings:', m.standings().filter(s => s.id !== 99).map(s => `${s.name}:${s.score}`).join(' '));
-}
-console.log(failures ? `${failures} FAILURE(S)` : 'ALL PASS');
-process.exit(failures ? 1 : 0);
+const scores = [
+  {...emptyScore(1), best:500, total:580, tags:14},
+  {...emptyScore(2), best:501, total:570},
+  {...emptyScore(3), best:501, total:571},
+  {...emptyScore(4), best:501, total:571, tags:1},
+];
+assert.deepEqual(scores.sort(compareScores).map(s => s.id),[4,3,2,1],'longest run, then total alive, then tags');
+const duel = new Match({ send() {}, onMatchEnd() {} },friends,roofsForPlayers(4));
+duel.startHalf(1);
+assert.deepEqual(duel.players.map(p=>p.role),['tagger','runner','tagger','runner']);
+duel.startHalf(2);
+assert.deepEqual(duel.players.map(p=>p.role),['runner','tagger','runner','tagger']);
+console.log('PASS 4 vs 15, one timed swap, quick respawns, late join, score and friend-only sides');

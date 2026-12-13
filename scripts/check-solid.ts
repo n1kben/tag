@@ -1,3 +1,4 @@
+import { DEFAULT_LOADOUT } from '../src/shared/items';
 // Solid players, heads, stomps and weak planks, checked with the real sim / server.
 // Run: npx tsx scripts/check-solid.ts
 import { newBody, stepBody, BTN_JUMP, type Body, type Dyn, type Role } from '../src/shared/sim';
@@ -12,16 +13,16 @@ const map = FULL_MAP;
 const status = (role: Role) => ({ role, frozen: false, chilled: false, locked: false });
 const still = (id: number, b: Body, role: Role): Dyn['bodies'][number] => ({ id, x: b.x, y: b.y, z: b.z, role });
 
-// 1) Edge block: tagger leaps plaza → east terrace across the alley (z = -6, away from the planks).
+// 1) Edge block: tagger leaps plaza → east terrace across the alley (away from the planks and drums).
 // A plain run-up on open floor (from on top of a crate, a chained bunny hop can clear the guard)
-const RUNUP_X = 6.5;
+const RUNUP_X = 6.5, RUNUP_Z = -7.4;
 function leap(blocker: boolean, tap: boolean): 'landed' | 'fell' | 'other' {
-  const tagger = newBody(map, RUNUP_X, -6);
-  const guard = newBody(map, 10.95, -6); // runner standing right at the far roof's edge
+  const tagger = newBody(map, RUNUP_X, RUNUP_Z);
+  const guard = newBody(map, 10.95, RUNUP_Z); // runner standing right at the far roof's edge
   const dyn: Dyn = { bodies: blocker ? [still(2, guard, 'runner')] : [] };
   let jumped = false;
   for (let i = 0; i < 240; i++) {
-    let input = steerTo(map, tagger, 14, -6); // run at the far roof, jump at the lip
+    let input = steerTo(map, tagger, 14, RUNUP_Z); // run at the far roof, jump at the lip
     if (tap && jumped && !tagger.grounded) input = { ...input, b: 0 }; // short hop
     if (input.b & BTN_JUMP) jumped = true;
     stepBody(map, tagger, input, status('tagger'), TICK_DT, dyn);
@@ -30,8 +31,8 @@ function leap(blocker: boolean, tap: boolean): 'landed' | 'fell' | 'other' {
   }
   return 'other';
 }
-const runupClear = Array.from({ length: 30 }, (_, i) => RUNUP_X + i * 0.1).filter(x => map.heightAt(x, -6) !== -Infinity).every(x => map.heightAt(x, -6) === 0);
-check(map.heightAt(11.5, -6) === 0 && map.heightAt(9.75, -6) === -Infinity && runupClear, 'test setup: open alley at z=-6, clear run-up');
+const runupClear = Array.from({ length: 30 }, (_, i) => RUNUP_X + i * 0.1).filter(x => map.heightAt(x, RUNUP_Z) !== -Infinity).every(x => map.heightAt(x, RUNUP_Z) === 0);
+check(map.heightAt(11.5, RUNUP_Z) === 0 && map.heightAt(9.75, RUNUP_Z) === -Infinity && runupClear, 'test setup: clear run-up, open alley and flat landing');
 check(leap(false, false) === 'landed', 'no guard: the leap to the next roof lands');
 check(leap(true, false) === 'fell', 'runner guarding the edge: a full leap is bonked into the alley');
 check(leap(true, true) === 'fell', 'runner guarding the edge: a short hop is body-blocked into the alley');
@@ -84,11 +85,10 @@ for (const [lander, under] of [['runner', 'tagger'], ['tagger', 'runner']] as co
 
 // 5) Weak plank through the real server: crack → collapse (player drops) → rebuilt once clear
 {
-  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, ready: true, bot: false }));
-  const m = new Match({ send() {}, onMatchEnd() {} }, roster, 'dm'); // deaths don't end a round (and reset planks) here
-  const I = m as unknown as { startRound(first: boolean): void; step(): void; phase: string; timeLeft: number };
-  I.startRound(true);
-  I.phase = 'chase'; I.timeLeft = 999;
+  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, kit: DEFAULT_LOADOUT, ready: true, bot: false }));
+  const m = new Match({ send() {}, onMatchEnd() {} }, roster); // deaths don't end a round (and reset planks) here
+  m.startHalf(1);
+  m.phase = 'chase'; m.timeLeft = 999;
   const i = map.bridges.findIndex(b => b.x0 === -0.6 && b.z0 === -12.2); // plaza ↔ north garden
   const br = map.bridges[i];
   const [p, q] = m.players as MPlayer[];
@@ -97,7 +97,7 @@ for (const [lander, under] of [['runner', 'tagger'], ['tagger', 'runner']] as co
   const state = () => (m as unknown as { planks: { state: number }[] }).planks[i].state;
   let t = 0, crackAt = -1, breakAt = -1, fixAt = -1, fell = false;
   while (t < PLANK_CRACK_TIME + PLANK_FIX_TIME + 3) {
-    I.step(); t += TICK_DT;
+    m.step(); t += TICK_DT;
     if (state() === 1 && crackAt < 0) crackAt = t;
     if (state() === 2 && breakAt < 0) breakAt = t;
     if (breakAt > 0 && state() === 0 && fixAt < 0) fixAt = t;

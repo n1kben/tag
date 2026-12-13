@@ -1,46 +1,40 @@
-// Grenade refill for staying alive, through the real server tick.
-// Run: npx tsx scripts/check-refill.ts
-import { Match, type MPlayer } from '../src/server/match';
-import { roofsForPlayers } from '../src/shared/map';
-import { NADE_LOADOUT, NADE_REFILL_EVERY, TICK_DT } from '../src/shared/constants';
-import type { GameEvent } from '../src/shared/protocol';
+// Every runner slot is independent and fully predictable. Cooldowns use simulation ticks.
+import assert from 'node:assert/strict';
+import { DEFAULT_LOADOUT, ITEMS, ITEM_IDS, isLoadout, SLOT_BUTTONS, type Loadout } from '../src/shared/items';
+import { TICK_DT, TICK_RATE } from '../src/shared/constants';
+import { FULL_MAP } from '../src/shared/map';
+import { newBody, stepBody, copyBody } from '../src/shared/sim';
 
-let failures = 0;
-const check = (ok: boolean, what: string) => { console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`); if (!ok) failures++; };
+assert.ok(isLoadout(DEFAULT_LOADOUT));
+for (const bad of [false,null,{},'frost',['frost','peel'],['frost','frost','rush'],['dash','__proto__','gong'],[1,2,3]]) assert.ok(!isLoadout(bad));
 
-function setup() {
-  const roster = [1, 2].map(id => ({ id, name: `p${id}`, character: id, ready: true, bot: false }));
-  const events: GameEvent[] = [];
-  const m = new Match({ send(id, msg) { if (id === 1 && msg.type === 'ev') events.push(...msg.events); }, onMatchEnd() {} }, roster, 'dm', roofsForPlayers(2));
-  const I = m as unknown as { startRound(first: boolean): void; step(): void; phase: string; timeLeft: number };
-  I.startRound(true);
-  I.phase = 'chase'; I.timeLeft = 999;
-  const me = m.players[0] as MPlayer;
-  m.players[1].alive = false; m.players[1].respawnT = 0; // nobody to tag us
-  me.role = 'runner';
-  const run = (secs: number) => { for (let t = 0; t < secs; t += TICK_DT) I.step(); };
-  return { I, me, events, run };
+for (const [i,kind] of ITEM_IDS.entries()) {
+  const kit: Loadout = [kind, ITEM_IDS[(i+1)%ITEM_IDS.length], ITEM_IDS[(i+2)%ITEM_IDS.length]];
+  const body = newBody(FULL_MAP, 0, -3);
+  const step = (b = 0) => stepBody(FULL_MAP,body,{mx:0,mz:0,b},{role:'runner',kit,locked:false,chilled:false,frozen:false},TICK_DT);
+  const throwing = ITEMS[kind].style === 'throw';
+  let ev = step(SLOT_BUTTONS[0]);
+  if (throwing) {
+    assert.equal(body.aimSlot,0);
+    assert.ok(!ev.used.length && !body.cooldowns[0]);
+    ev = step();
+  }
+  assert.equal(ev.used[0]?.kind,kind);
+  const ticks = ITEMS[kind].cooldown * TICK_RATE;
+  assert.deepEqual(body.cooldowns, [ticks,0,0]);
+  const replay = copyBody(body);
+  for (let n=1;n<ticks;n++) {
+    const {used} = step(n===2 ? SLOT_BUTTONS[0] : 0);
+    assert.ok(!used.length && body.aimSlot === -1);
+  }
+  assert.equal(body.cooldowns[0],1);
+  assert.equal(replay.cooldowns[0],ticks,'prediction cannot mutate the snapshot');
+  const again=step(SLOT_BUTTONS[0]);
+  assert.ok(throwing ? body.aimSlot===0 : again.used[0]?.kind===kind,kind+' ready at exact tick');
 }
 
-{
-  const { me, events, run } = setup();
-  me.nades = { flash: 0, frost: 0 };
-  run(NADE_REFILL_EVERY - 0.5);
-  check(me.nades.flash + me.nades.frost === 0, `nothing before ${NADE_REFILL_EVERY}s`);
-  run(1);
-  check(me.nades.frost === 1 && me.nades.flash === 0, 'first one back is frost');
-  check(events.some(e => e.k === 'refill' && e.id === 1 && e.kind === 'frost'), 'the client is told (refill event)');
-  run(NADE_REFILL_EVERY * (NADE_LOADOUT.flash + NADE_LOADOUT.frost - 1));
-  check(me.nades.flash === NADE_LOADOUT.flash && me.nades.frost === NADE_LOADOUT.frost, `then the rest, up to the kit (${me.nades.flash} flash, ${me.nades.frost} frost)`);
-  run(NADE_REFILL_EVERY * 2);
-  check(me.nades.flash === NADE_LOADOUT.flash && me.nades.frost === NADE_LOADOUT.frost, 'never more than the kit');
-}
-{
-  const { I, me, run } = setup();
-  me.nades = { flash: 0, frost: 0 };
-  I.phase = 'start'; I.timeLeft = 999;
-  run(NADE_REFILL_EVERY + 1);
-  check(me.nades.flash + me.nades.frost === 0, 'no refills during the head start');
-}
-console.log(failures ? `${failures} FAILURE(S)` : 'ALL PASS');
-process.exit(failures ? 1 : 0);
+const body=newBody(FULL_MAP,0,-3);
+const ev=stepBody(FULL_MAP,body,{mx:0,mz:0,b:31},{role:'runner',kit:['guard','rush','dash'],locked:false,frozen:false,chilled:false},TICK_DT);
+assert.deepEqual(ev.used.map(u=>u.kind),['guard','rush','dash']);
+assert.ok(body.cooldowns.every(Boolean));
+console.log('PASS all '+ITEM_IDS.length+' cooldowns, held throws, simultaneous actions and kit validation');

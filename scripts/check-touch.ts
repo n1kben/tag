@@ -22,9 +22,10 @@ for (const dev of [{ name: 'phone portrait', w: 390, h: 844 }, { name: 'iPad lan
   await touch(cdp, 'touchStart', [{ x: dev.w / 2, y: 10, id: 1 }]); // a first tap switches to touch controls
   await touch(cdp, 'touchEnd', []);
   await p.waitForTimeout(1500);
+  await p.waitForFunction('window.__net.state().role');
   const role = await p.evaluate(`document.querySelector('.hud').dataset.role`) as string;
-  // Taggers wait out their freeze; runners go during the head start (bots slash idle runners at once)
-  if (role === 'TAGGER') for (let i = 0; i < 40; i++) { if ((await server(p)).phase === 'chase') break; await p.waitForTimeout(250); }
+  // Movement begins after the shared countdown.
+  for (let i = 0; i < 40; i++) { if ((await server(p)).phase === 'chase') break; await p.waitForTimeout(250); }
   check(await p.evaluate(`document.documentElement.classList.contains('touch') && !!document.querySelector('.tpad.on')`) as boolean, `${dev.name}: controls showing`);
   check(await p.evaluate(`[...document.querySelectorAll('.hud .keys, .hud .inv')].every(e => getComputedStyle(e).display === 'none')`) as boolean, `${dev.name}: keyboard hints hidden`);
   const a1 = await center(p, '.tpad .a1'), a2 = await center(p, '.tpad .a2'), jump = await center(p, '.tpad .jump');

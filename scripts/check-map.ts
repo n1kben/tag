@@ -3,9 +3,9 @@
 // by the real movement sim). Plus: spawns clear, no in-between obstacle heights, every low obstacle
 // clearable with the real jump. Run: npx tsx scripts/check-map.ts
 import { navFor, steerTo, type Nav } from '../src/shared/nav';
-import { FULL_MAP, PLAZA_ID, TAGGER_SPAWNS, RUNNER_SPAWNS, LOW_MAX, TALL_MIN, ROOF_H, mapFor, roofsForPlayers } from '../src/shared/map';
+import { FULL_MAP, PLAZA_ID, CREW_SPAWNS, LOW_MAX, TALL_MIN, ROOF_H, mapFor, roofsForPlayers } from '../src/shared/map';
 import { newBody, stepBody } from '../src/shared/sim';
-import { TICK_DT, PLAYER_RADIUS } from '../src/shared/constants';
+import { TICK_DT, PLAYER_RADIUS, MAX_PLAYERS } from '../src/shared/constants';
 
 let failures = 0;
 
@@ -21,7 +21,7 @@ function reach(nav: Nav, from: number): Set<number> {
 
 // 1) Every map size is one connected, escapable patch
 const sizes = new Map<string, number[]>();
-for (let players = 1; players <= 18; players++) {
+for (let players = 1; players <= MAX_PLAYERS; players++) {
   const key = roofsForPlayers(players).join(',');
   sizes.set(key, [...(sizes.get(key) ?? []), players]);
 }
@@ -42,7 +42,7 @@ for (const [key, players] of sizes) {
 }
 
 // 2) Spawns must stand on clear roof with a body's room around them (the plaza is in every map)
-const badSpawns = [...TAGGER_SPAWNS, ...RUNNER_SPAWNS].filter(([x, z]) =>
+const badSpawns = CREW_SPAWNS.filter(([x, z]) =>
   [[0, 0], [PLAYER_RADIUS, 0], [-PLAYER_RADIUS, 0], [0, PLAYER_RADIUS], [0, -PLAYER_RADIUS]].some(([dx, dz]) => FULL_MAP.heightAt(x + dx, z + dz) !== ROOF_H));
 console.log(`spawns blocked: [${badSpawns.map(s => s.join(',')).join(' ')}]`);
 
