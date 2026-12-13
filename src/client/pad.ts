@@ -114,8 +114,10 @@ export function pollPad(): void {
   const t = performance.now();
   if (dir && (dir !== prevDir || t >= repeatAt)) {
     repeatAt = t + (dir !== prevDir ? REPEAT_DELAY : REPEAT_EVERY);
-    const next = nearest(cur, buttons, dir);
-    if (next) focus(next);
+    if (!slide(cur, dir)) {
+      const next = nearest(cur, buttons, dir);
+      if (next) focus(next);
+    }
   }
   prevDir = dir;
 
@@ -127,6 +129,13 @@ export function pollPad(): void {
   if (down(START) && screen.classList.contains('menu')) click('[data-a=back]');
   if (down(LB)) click('[data-a=prev]');
   if (down(RB)) click('[data-a=next]');
+}
+
+/** Left / right on a volume slider moves it a tenth instead of moving the focus. */
+function slide(b: HTMLElement | null | undefined, dir: string): boolean {
+  if (!b?.hasAttribute('data-slider') || (dir !== 'l' && dir !== 'r')) return false;
+  b.dispatchEvent(new CustomEvent('nudge', { detail: dir === 'l' ? -1 : 1 }));
+  return true;
 }
 
 function key(b: HTMLElement): string {
@@ -196,6 +205,6 @@ window.addEventListener('keydown', e => {
     focus(all[(all.indexOf(cur ?? initial) + (e.shiftKey ? -1 : 1) + all.length) % all.length]);
   } else {
     const from = cur ?? initial;
-    focus(nearest(from, buttons, dir) ?? from);
+    if (!slide(cur, dir)) focus(nearest(from, buttons, dir) ?? from);
   }
 });

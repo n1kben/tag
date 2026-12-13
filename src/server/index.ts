@@ -39,6 +39,10 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
   try {
     const type = MIME_TYPES[extname(filePath)] || 'application/octet-stream';
     const body = readFileSync(filePath);
+    // Vite's /assets/ names carry a content hash, so they never change; the songs rarely do. Repeat
+    // visits then start the music from the browser cache instead of the network.
+    const cache = urlPath.startsWith('/assets/') ? 'public, max-age=31536000, immutable'
+      : urlPath.startsWith('/music/') ? 'public, max-age=86400' : 'no-cache';
     // Safari won't stream <audio> without byte ranges
     const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
     if (range && (range[1] || range[2])) {
@@ -49,11 +53,11 @@ function serveStatic(req: IncomingMessage, res: ServerResponse): void {
         res.end();
         return;
       }
-      res.writeHead(206, { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${body.length}` });
+      res.writeHead(206, { 'Content-Type': type, 'Cache-Control': cache, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${body.length}` });
       res.end(body.subarray(start, end + 1));
       return;
     }
-    res.writeHead(200, { 'Content-Type': type, 'Accept-Ranges': 'bytes' });
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': cache, 'Accept-Ranges': 'bytes' });
     res.end(body);
   } catch {
     res.writeHead(404);

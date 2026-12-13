@@ -6,40 +6,52 @@ let sfxBus: GainNode | null = null;
 let musicBus: GainNode | null = null;
 let noiseBuf: AudioBuffer | null = null;
 
-// ── Volume: Music and Sound in four steps, kept in localStorage ──
-export type Level = 0 | 1 | 2 | 3;
-export const LEVEL_NAMES = ['OFF', 'LOW', 'MED', 'HIGH'] as const;
-const LEVEL_GAIN = [0, 0.3, 0.6, 1];
-const VOLUME_KEY = 'volume';
-type Volumes = { music: Level; sound: Level };
+// ── Volume: Music and Sound sliders, 0–1 in tenths, kept in localStorage ──
+const VOLUME_KEY = 'volumes';
+const OLD_VOLUME_KEY = 'volume'; // OFF / LOW / MED / HIGH as 0–3, before the sliders
+const OLD_LEVELS = [0, 0.5, 0.8, 1];
+type Volumes = { music: number; sound: number };
 const vol: Volumes = loadVolumes();
-let loud: Volumes = { ...vol }; // the levels M and the touch speaker bring back
+let loud: Volumes = { music: vol.music || 1, sound: vol.sound || 1 }; // the levels M and the touch speaker bring back
+
+/** Slider position to gain: squared, so the low half of the slider isn't all "loud". */
+const gainOf = (v: number) => v * v;
 
 function loadVolumes(): Volumes {
-  const ok = (v: unknown): v is Level => v === 0 || v === 1 || v === 2 || v === 3;
+  const ok = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 1;
   try {
     const s = JSON.parse(localStorage.getItem(VOLUME_KEY) ?? 'null');
     if (ok(s?.music) && ok(s?.sound)) return { music: s.music, sound: s.sound };
+    const old = JSON.parse(localStorage.getItem(OLD_VOLUME_KEY) ?? 'null');
+    const lvl = (v: unknown) => OLD_LEVELS[v as number];
+    if (lvl(old?.music) !== undefined && lvl(old?.sound) !== undefined) return { music: lvl(old.music), sound: lvl(old.sound) };
   } catch { /* fall back to the defaults */ }
-  return { music: 3, sound: 3 };
+  return { music: 1, sound: 1 };
 }
 
 export function volumes(): Readonly<Volumes> { return vol; }
 
-export function setVolume(kind: keyof Volumes, level: Level): void {
+export function setVolume(kind: keyof Volumes, level: number): void {
+  level = Math.round(Math.max(0, Math.min(1, level)) * 10) / 10;
   vol[kind] = level;
   if (level) loud[kind] = level;
   try { localStorage.setItem(VOLUME_KEY, JSON.stringify(vol)); } catch { /* private mode: this visit only */ }
   if (ctx && sfxBus && musicBus) {
-    sfxBus.gain.setTargetAtTime(LEVEL_GAIN[vol.sound], ctx.currentTime, 0.03);
-    musicBus.gain.setTargetAtTime(MUSIC_VOL * LEVEL_GAIN[vol.music], ctx.currentTime, 0.03);
+    sfxBus.gain.setTargetAtTime(gainOf(vol.sound), ctx.currentTime, 0.03);
+    musicBus.gain.setTargetAtTime(MUSIC_VOL * gainOf(vol.music), ctx.currentTime, 0.03);
   }
+  if (level) preloadMusic();
   applyMusic();
+}
+
+/** A slider pressed with A / Enter: off, or back to its old level. */
+export function toggleVolume(kind: keyof Volumes): void {
+  setVolume(kind, vol[kind] ? 0 : loud[kind]);
 }
 
 /** M: music off, or back on at its old level. */
 export function toggleMusic(): void {
-  setVolume('music', vol.music ? 0 : loud.music);
+  toggleVolume('music');
 }
 
 /** The touch speaker: everything on → music off → everything off → on again. Returns its icon. */
@@ -59,10 +71,10 @@ function ac(): AudioContext | null {
       master.gain.value = 0.5;
       master.connect(ctx.destination);
       sfxBus = ctx.createGain();
-      sfxBus.gain.value = LEVEL_GAIN[vol.sound];
+      sfxBus.gain.value = gainOf(vol.sound);
       sfxBus.connect(master);
       musicBus = ctx.createGain();
-      musicBus.gain.value = MUSIC_VOL * LEVEL_GAIN[vol.music];
+      musicBus.gain.value = MUSIC_VOL * gainOf(vol.music);
       musicBus.connect(master);
       noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const d = noiseBuf.getChannelData(0);
@@ -77,13 +89,40 @@ function ac(): AudioContext | null {
 }
 
 // ── Music: streamed <audio> loops on the music bus, crossfaded on screen changes ──
+// Loading doesn't need a gesture, only playing does: both songs start downloading as the page loads
+// (lobby first, then match), so they're buffered by the first click and by the first match.
 export type Track = 'lobby' | 'match';
-const MUSIC_VOL = 0.4; // at HIGH, against the synth effects at HIGH
+const MUSIC_VOL = 0.4; // at full, against the synth effects at full
 const MUSIC_FADE = 1.5; // seconds of crossfade between songs
+const TRACKS: Track[] = ['lobby', 'match'];
+const elements = new Map<Track, HTMLAudioElement>();
 const tracks = new Map<Track, { el: HTMLAudioElement; gain: GainNode }>();
 let wanted: Track | null = null;
 let playing: Track | null = null;
 let fadeIn = MUSIC_FADE;
+
+function element(track: Track): HTMLAudioElement {
+  let el = elements.get(track);
+  if (!el) {
+    el = new Audio();
+    el.loop = true;
+    el.preload = 'auto';
+    el.src = `/music/${track}.ogg`;
+    elements.set(track, el);
+  }
+  return el;
+}
+
+/** Start buffering the songs, one after the other so the lobby song isn't sharing the line. Skipped while music is off. */
+function preloadMusic(): void {
+  if (!vol.music || elements.size === TRACKS.length) return;
+  const next = TRACKS.find(t => !elements.has(t));
+  if (!next) return;
+  const el = element(next);
+  const more = () => preloadMusic();
+  el.addEventListener('canplaythrough', more, { once: true });
+  el.addEventListener('error', more, { once: true });
+}
 
 function applyMusic(): void {
   const target = vol.music ? wanted : null; // music OFF: nothing streams
@@ -102,8 +141,7 @@ function applyMusic(): void {
   if (!want) return;
   let tr = tracks.get(want);
   if (!tr) {
-    const el = new Audio(`/music/${want}.ogg`);
-    el.loop = true;
+    const el = element(want);
     const gain = c.createGain();
     gain.gain.value = 0;
     c.createMediaElementSource(el).connect(gain).connect(musicBus);
@@ -123,6 +161,8 @@ export function music(track: Track | null, fade = MUSIC_FADE): void {
   fadeIn = fade;
   if (ctx) applyMusic();
 }
+
+preloadMusic();
 
 // Browsers only allow audio after a gesture
 window.addEventListener('pointerdown', () => ac());

@@ -8,7 +8,7 @@ import { icon, sticker, tint } from './stickers';
 import type { Role } from '../shared/sim';
 import { SLOTS, PAD_ACTIONS, PAD_BUTTONS, bindsVersion, connectedPads, keyBindable, keyBinds, keyName, padBinds, padsFor, resetBinds, setBind, type InputSource, type PadAction } from './input';
 import { NINTENDO, capturePad, hintPadId } from './pad';
-import { LEVEL_NAMES, setVolume, sfx, volumes, type Level } from './audio';
+import { setVolume, sfx, toggleVolume, volumes } from './audio';
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -266,7 +266,7 @@ export class UI {
           <div style="font-weight:600;color:#8a7bb5"><kbd>M</kbd> turns the music off and on anywhere.</div>
           <button class="btn pink" data-a="back">BACK</button>
         </div>`;
-      bindVolume(this.settings, render);
+      bindVolume(this.settings);
       this.settings.querySelector('[data-a=back]')!.addEventListener('click', back);
       this.settings.querySelector<HTMLElement>(`[data-a=${had}]`)?.focus({ preventScroll: true });
     };
@@ -365,7 +365,7 @@ export class UI {
       on('back', h.resume);
       on('device', h.changeDevice);
       on('controls', h.controls);
-      bindVolume(this.menu, render);
+      bindVolume(this.menu);
       on('drop', () => h.dropOut?.());
       on('quit', () => { if (sure) h.leave(); else { sure = true; render(); } });
       this.menu.querySelector<HTMLElement>(`[data-a=${had}]`)?.focus({ preventScroll: true });
@@ -830,23 +830,50 @@ export class SeatHud {
 }
 
 
-/** MUSIC and SOUND rows: OFF / LOW / MED / HIGH. */
+/** MUSIC and SOUND sliders. Buttons, so the stick and arrows reach them; left / right slide them (pad.ts sends `nudge`). */
 function volumeRows(): string {
-  const v = volumes();
   const row = (kind: 'music' | 'sound') => `<div>${kind.toUpperCase()}</div>
-    <div class="seg">${LEVEL_NAMES.map((n, i) => `<button data-a="${kind}-${i}" class="${v[kind] === i ? 'on' : ''}">${n}</button>`).join('')}</div>`;
+    <button class="slider" data-a="${kind}" data-slider role="slider" aria-label="${kind}" aria-valuemin="0" aria-valuemax="100">
+      <span class="track"><span class="fill"></span></span><span class="val"></span>
+    </button>`;
   return `<div class="binds">${row('music')}${row('sound')}</div>`;
 }
 
-function bindVolume(root: HTMLElement, rerender: () => void): void {
+function bindVolume(root: HTMLElement): void {
   for (const kind of ['music', 'sound'] as const) {
-    for (let i = 0; i < LEVEL_NAMES.length; i++) {
-      root.querySelector(`[data-a=${kind}-${i}]`)?.addEventListener('click', () => {
-        setVolume(kind, i as Level);
-        if (kind === 'sound') sfx.ui(); // hear the new level
-        rerender();
-      });
-    }
+    const b = root.querySelector<HTMLElement>(`[data-a=${kind}]`);
+    if (!b) continue;
+    const show = () => {
+      const pct = Math.round(volumes()[kind] * 100);
+      b.style.setProperty('--v', `${pct}%`);
+      b.querySelector('.val')!.textContent = pct ? `${pct}` : 'OFF';
+      b.setAttribute('aria-valuenow', `${pct}`);
+    };
+    let lastSound = 0;
+    const set = (v: number) => {
+      const was = volumes()[kind];
+      setVolume(kind, v);
+      show();
+      // hear the new sound level, but not a ping per pixel of drag
+      if (kind === 'sound' && volumes().sound !== was && performance.now() - lastSound > 90) { lastSound = performance.now(); sfx.ui(); }
+    };
+    const fromPointer = (e: PointerEvent) => {
+      const r = b.querySelector('.track')!.getBoundingClientRect();
+      set((e.clientX - r.left) / r.width);
+    };
+    b.addEventListener('pointerdown', e => {
+      b.setPointerCapture(e.pointerId);
+      fromPointer(e);
+      const move = (m: PointerEvent) => fromPointer(m);
+      const up = () => { b.removeEventListener('pointermove', move); b.removeEventListener('pointerup', up); b.removeEventListener('pointercancel', up); };
+      b.addEventListener('pointermove', move);
+      b.addEventListener('pointerup', up);
+      b.addEventListener('pointercancel', up);
+    });
+    // A / Enter (no pointer): off, or back to the old level
+    b.addEventListener('click', e => { if (e.detail === 0) { toggleVolume(kind); show(); if (kind === 'sound') sfx.ui(); } });
+    b.addEventListener('nudge', e => set(volumes()[kind] + (e as CustomEvent<number>).detail * 0.1));
+    show();
   }
 }
 
